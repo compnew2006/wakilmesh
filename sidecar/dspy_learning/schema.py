@@ -44,6 +44,13 @@ FORBIDDEN_FIELDS = frozenset(
         "envelope_id",
         "detail",
         "stuck_reason",
+        # Profile/activity raw material (owner order 2026-12-21):
+        # only derived numbers and booleans export, never the
+        # intro text, the platform string, or raw activity rows.
+        "profile_intro",
+        "profile_platform",
+        "activity_state",
+        "activity_task_id",
     }
 )
 
@@ -67,6 +74,16 @@ class Example:
     sensitivity_raised: bool = False  # someone had to raise it later
     review_rounds: int = 0
     required_reviewers: int | None = None
+    # Cleaned profile/activity features (owner order 2026-12-21),
+    # derived from append-only audit transitions and joined to
+    # this task by task id, so they sit beside the review/owner
+    # outcome labels above. Numbers and booleans only: the intro
+    # text and member name never export. None = not observable
+    # (no assignee, no declared activity, or pre-1.26 traces).
+    activity_transitions: int | None = None
+    working_seconds: float | None = None
+    idle_before_accept_seconds: float | None = None
+    profile_present_at_assignment: bool | None = None
     # Provenance. Synthetic rows are always labeled, never passed off
     # as real traces.
     synthetic: bool = False

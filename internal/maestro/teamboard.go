@@ -185,11 +185,15 @@ func BuildTeamBoard(st *store.Store, cfg Config, now time.Time) (teamboard.Board
 			presence = teamboard.PresencePresent
 		}
 		board.Members = append(board.Members, teamboard.Member{
-			Name:         member.Name,
-			Role:         member.CurrentRole,
-			Presence:     presence,
-			CurrentTasks: memberTasks,
-			OmittedTasks: omittedTasks,
+			Name:            member.Name,
+			Role:            member.CurrentRole,
+			Presence:        presence,
+			ProfileIntro:    member.ProfileIntro,
+			ProfilePlatform: member.ProfilePlatform,
+			Activity:        row.Activity,
+			ActivityTaskID:  row.ActivityTaskID,
+			CurrentTasks:    memberTasks,
+			OmittedTasks:    omittedTasks,
 		})
 	}
 	sort.Slice(board.Members, func(i, j int) bool {

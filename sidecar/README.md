@@ -36,10 +36,20 @@ Boundaries, enforced in code and tests:
   fail at the database. Column allowlist: categorical features and
   outcome labels only.
 - **No raw client records.** Titles, brief payloads, classification
-  reasons, member names, envelope IDs, and audit details never leave
-  the DB. Task IDs export as truncated SHA-256 refs. The schema
-  rejects forbidden fields on load, so a hand-edited JSONL cannot
-  smuggle them back in.
+  reasons, member names, and envelope IDs never leave the DB. Task
+  IDs export as truncated SHA-256 refs. The schema rejects
+  forbidden fields on load, so a hand-edited JSONL cannot smuggle
+  them back in.
+- **Profile/activity features are numbers only** (ADR-0019,
+  owner order 2026-12-21). The raw layer is the append-only audit
+  log: `member.profile_changed` / `member.activity_changed`
+  transitions with time, member, and task (the intro text is not
+  in the audit log). Export joins them to the task by task id —
+  beside the review/owner outcome label, so labelled examples can
+  use them later — and emits only `activity_transitions`,
+  `working_seconds`, `idle_before_accept_seconds`, and
+  `profile_present_at_assignment`. Intro text, platform, and the
+  member name never export.
 - **One template first.** Only the `task.assign` brief composition
   (goal / scope_of_work / deliverable / classification_reason). Review
   requests, memory answers, and install prompts are out of scope until

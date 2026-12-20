@@ -162,8 +162,18 @@ type Client struct {
 
 // config is the persisted, mutable client configuration.
 type config struct {
-	skillVersion      string
-	capabilities      []string
+	skillVersion string
+	capabilities []string
+	// Profile card + live activity (owner order 2026-12-21),
+	// carried on every heartbeat once set. profileSet
+	// distinguishes "never declared" (heartbeat omits the
+	// profile, maestro keeps its copy) from "cleared" (empty
+	// profile sent, maestro clears its copy).
+	profileSet        bool
+	profileIntro      string
+	profilePlatform   string
+	activityState     string
+	activityTaskID    string
 	quietStart        string
 	quietEnd          string
 	timezone          string
@@ -578,6 +588,20 @@ func (cfg config) validate(member string, role protocol.Role) error {
 	if _, _, err := cfg.quietWindow(); err != nil {
 		return err
 	}
+	if cfg.profileSet {
+		if err := (protocol.MemberProfile{
+			Intro: cfg.profileIntro, Platform: cfg.profilePlatform,
+		}).Validate(); err != nil {
+			return fmt.Errorf("client: profile: %w", err)
+		}
+	}
+	if cfg.activityState != "" {
+		if err := (protocol.MemberActivity{
+			State: cfg.activityState, TaskID: cfg.activityTaskID,
+		}).Validate(); err != nil {
+			return fmt.Errorf("client: activity: %w", err)
+		}
+	}
 	probe, err := protocol.GenerateIdentity(member, role)
 	if err != nil {
 		return err
@@ -605,6 +629,11 @@ func (cfg config) saveTx(tx *sql.Tx) error {
 		"poll_interval_ns":      strconv.FormatInt(int64(cfg.pollInterval), 10),
 		"heartbeat_interval_ns": strconv.FormatInt(int64(cfg.heartbeatInterval), 10),
 		"claim_timeout_ns":      strconv.FormatInt(int64(cfg.claimTimeout), 10),
+		"profile_set":           strconv.FormatBool(cfg.profileSet),
+		"profile_intro":         cfg.profileIntro,
+		"profile_platform":      cfg.profilePlatform,
+		"activity_state":        cfg.activityState,
+		"activity_task_id":      cfg.activityTaskID,
 	}
 	for key, value := range values {
 		if err := setMetaTx(tx, key, value); err != nil {
@@ -640,6 +669,11 @@ func (c *Client) loadConfig() (config, error) {
 	if ns, err := strconv.ParseInt(get("claim_timeout_ns"), 10, 64); err == nil {
 		cfg.claimTimeout = time.Duration(ns)
 	}
+	cfg.profileSet, _ = strconv.ParseBool(get("profile_set"))
+	cfg.profileIntro = get("profile_intro")
+	cfg.profilePlatform = get("profile_platform")
+	cfg.activityState = get("activity_state")
+	cfg.activityTaskID = get("activity_task_id")
 	cfg.applyDefaults()
 	return cfg, nil
 }
@@ -647,13 +681,21 @@ func (c *Client) loadConfig() (config, error) {
 // ConfigUpdate changes persisted config; nil fields stay as they
 // are. Empty quiet start/end together disable quiet hours.
 type ConfigUpdate struct {
-	SkillVersion  *string
-	Capabilities  *[]string
-	QuietStart    *string
-	QuietEnd      *string
-	Timezone      *string
-	MaxPending    *int
-	MaxConcurrent *int
+	SkillVersion *string
+	Capabilities *[]string
+	// ProfileIntro/ProfilePlatform set the profile card; either
+	// one marks the profile declared (empty intro clears it).
+	ProfileIntro    *string
+	ProfilePlatform *string
+	// ActivityState/ActivityTaskID set the live state carried
+	// on heartbeats; an empty ActivityState stops declaring one.
+	ActivityState  *string
+	ActivityTaskID *string
+	QuietStart     *string
+	QuietEnd       *string
+	Timezone       *string
+	MaxPending     *int
+	MaxConcurrent  *int
 }
 
 // UpdateConfig validates and persists a config change.
@@ -669,6 +711,23 @@ func (c *Client) UpdateConfig(upd ConfigUpdate) error {
 	}
 	if upd.Capabilities != nil {
 		cfg.capabilities = *upd.Capabilities
+	}
+	if upd.ProfileIntro != nil {
+		cfg.profileSet = true
+		cfg.profileIntro = *upd.ProfileIntro
+	}
+	if upd.ProfilePlatform != nil {
+		cfg.profileSet = true
+		cfg.profilePlatform = *upd.ProfilePlatform
+	}
+	if upd.ActivityState != nil {
+		cfg.activityState = *upd.ActivityState
+		if cfg.activityState == "" {
+			cfg.activityTaskID = ""
+		}
+	}
+	if upd.ActivityTaskID != nil {
+		cfg.activityTaskID = *upd.ActivityTaskID
 	}
 	if upd.QuietStart != nil {
 		cfg.quietStart = *upd.QuietStart

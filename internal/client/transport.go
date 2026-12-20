@@ -277,9 +277,19 @@ func (c *Client) heartbeatLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	payload := protocol.HeartbeatPayload{SkillVersion: cfg.skillVersion, AckedIDs: ackedIDs}
+	if cfg.profileSet {
+		payload.Profile = &protocol.MemberProfile{
+			Intro: cfg.profileIntro, Platform: cfg.profilePlatform,
+		}
+	}
+	if cfg.activityState != "" {
+		payload.Activity = &protocol.MemberActivity{
+			State: cfg.activityState, TaskID: cfg.activityTaskID,
+		}
+	}
 	env, err := protocol.NewHeartbeatEnvelope(c.identity, maestro.Identity,
-		protocol.HeartbeatPayload{SkillVersion: cfg.skillVersion, AckedIDs: ackedIDs},
-		id, id, c.now().UTC())
+		payload, id, id, c.now().UTC())
 	if err != nil {
 		return err
 	}
