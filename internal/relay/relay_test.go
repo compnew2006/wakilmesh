@@ -804,3 +804,37 @@ func TestSeedInviteReplacesPriorAndRevokeDeletesInvites(t *testing.T) {
 		t.Fatalf("revoked token after invite attempts: %d", status)
 	}
 }
+
+// ADR-0018: batch ack drains a whole page in one call, scoped to
+// the recipient; single-id ack keeps its exact old contract.
+func TestBatchAck(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	alice := f.join("alice")
+	bob := f.join("bob")
+	for _, id := range []string{"b-1", "b-2", "b-3"} {
+		if _, err := alice.Send(ctx, id, "bob", "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Batch ack by the wrong recipient acks nothing.
+	if err := alice.AckBatch(ctx, []string{"b-1", "b-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := bob.Inbox(ctx); len(msgs) != 3 {
+		t.Fatalf("wrong-recipient batch ack drained mail: %+v", msgs)
+	}
+	if err := bob.AckBatch(ctx, []string{"b-1", "b-2", "b-3"}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := bob.Inbox(ctx); len(msgs) != 0 {
+		t.Fatalf("inbox after batch ack: %+v", msgs)
+	}
+	// Idempotent, and a bad id in the batch is a shape error.
+	if err := bob.AckBatch(ctx, []string{"b-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := f.raw("POST", "/ack", bob.Token, `{"ids":["ok-1","bad id!"]}`); status != 400 {
+		t.Fatalf("batch bad id: %d", status)
+	}
+}

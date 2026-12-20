@@ -807,29 +807,54 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, member stri
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request, member string) {
 	var body struct {
-		ID string `json:"id"`
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if !idRE.MatchString(body.ID) {
+	ids := body.IDs
+	if len(ids) == 0 && body.ID != "" {
+		ids = []string{body.ID}
+	}
+	// Batch ack (ADR-0018): one call acks a whole drained page of
+	// superseded heartbeats. The cap matches the inbox page size.
+	if len(ids) == 0 || len(ids) > 100 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_id"})
 		return
 	}
+	for _, id := range ids {
+		if !idRE.MatchString(id) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_id"})
+			return
+		}
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+2)
+	args = append(args, iso(s.now()), member)
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
 	updated, err := s.db.Exec(
 		`UPDATE messages SET acked_at = COALESCE(acked_at, ?)
-		 WHERE id = ? AND recipient = ?`,
-		iso(s.now()), body.ID, member,
+		 WHERE recipient = ? AND id IN (`+strings.Join(placeholders, ",")+`)`,
+		args...,
 	)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	if changed, _ := updated.RowsAffected(); changed == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+	changed, _ := updated.RowsAffected()
+	if len(ids) == 1 {
+		if changed == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": ids[0], "acked": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": body.ID, "acked": true})
+	writeJSON(w, http.StatusOK, map[string]any{"acked": changed})
 }
 
 // --- WebSocket push -------------------------------------------------

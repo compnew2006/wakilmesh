@@ -233,3 +233,35 @@ func (c *Client) Ack(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodPost, "/ack", map[string]string{"id": id}, nil)
 	return err
 }
+
+// AckBatch acknowledges many mailbox messages in one relay call.
+// It exists for backlog drains (ADR-0018): acking thousands of
+// superseded heartbeats one HTTP call at a time was the bottleneck
+// that let a join envelope wait behind a heartbeat backlog. A relay
+// that predates batch ack answers 400 for the ids shape; AckBatch
+// then falls back to individual acks so a new client still drains
+// against an old relay.
+func (c *Client) AckBatch(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	for _, id := range ids {
+		if !mailboxIDRE.MatchString(id) {
+			return fmt.Errorf("%w: invalid mailbox message id %q", ErrInvalidShape, id)
+		}
+	}
+	status, err := c.do(ctx, http.MethodPost, "/ack",
+		map[string][]string{"ids": ids}, nil)
+	if err == nil {
+		return nil
+	}
+	if status != http.StatusBadRequest {
+		return err
+	}
+	for _, id := range ids {
+		if err := c.Ack(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
