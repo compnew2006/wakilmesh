@@ -250,17 +250,34 @@ func (c *Client) AckBatch(ctx context.Context, ids []string) error {
 			return fmt.Errorf("%w: invalid mailbox message id %q", ErrInvalidShape, id)
 		}
 	}
-	status, err := c.do(ctx, http.MethodPost, "/ack",
-		map[string][]string{"ids": ids}, nil)
-	if err == nil {
-		return nil
-	}
-	if status != http.StatusBadRequest {
-		return err
-	}
-	for _, id := range ids {
-		if err := c.Ack(ctx, id); err != nil {
-			return err
+	// Chunk at 50: the Worker relay's D1 store caps bound
+	// parameters at 100, and a full 100-id batch plus its other
+	// bindings would exceed it (the exact backlog size this
+	// exists to drain).
+	for start := 0; start < len(ids); start += 50 {
+		chunk := ids[start:min(start+50, len(ids))]
+		// acked is a count for batch, true for the single-id
+		// contract; only the count is checked.
+		var out struct {
+			Acked json.RawMessage `json:"acked"`
+		}
+		status, err := c.do(ctx, http.MethodPost, "/ack",
+			map[string][]string{"ids": chunk}, &out)
+		if err != nil {
+			if status != http.StatusBadRequest {
+				return err
+			}
+			for _, id := range chunk {
+				if err := c.Ack(ctx, id); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		var ackedCount int
+		if len(chunk) > 1 && json.Unmarshal(out.Acked, &ackedCount) == nil &&
+			ackedCount != len(chunk) {
+			return fmt.Errorf("mailbox: batch ack confirmed %d of %d ids", ackedCount, len(chunk))
 		}
 	}
 	return nil

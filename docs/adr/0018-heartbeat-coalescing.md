@@ -36,13 +36,19 @@ noise.
 
 ## Consequences
 
-- Presence, skill version, and ack state stay exact: the newest
-  heartbeat per member is processed in place, and every
-  ack-carrying heartbeat is processed.
-- A forged empty heartbeat superseded by a newer one is acked
-  without an audited rejection; it touches no presence state.
-  The newest heartbeat from that sender still goes through full
-  signature/roster checks.
+- Presence, skill version, and ack state are preserved: only a
+  heartbeat that opens, is addressed to this maestro, and
+  verifies against a non-revoked roster member counts as the
+  newest, so a corrupt or forged newest heartbeat cannot
+  supersede valid ones queued before it. Every ack-carrying
+  heartbeat is processed, and a duplicate heartbeat still
+  applies its acked IDs.
+- A forged empty heartbeat superseded by a newer valid one is
+  acked without an audited rejection; it touches no presence
+  state.
+- Batch ack is chunked at 50 IDs in the client and the Worker:
+  D1 caps bound parameters at 100, which a full-page batch
+  would exceed. The client verifies the relay's acked count.
 - Skill version wakilmesh/1.25.0. Rollout: relay and maestro
   first (batch ack + coalescing), then the signed-manifest
   update broadcast per ADR-0017.

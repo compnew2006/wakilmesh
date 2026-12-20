@@ -74,10 +74,13 @@ class FakeDB {
           return { meta: { changes: 1 } };
         }
         if (sql.includes("UPDATE messages SET acked_at")) {
-          const [ts, id, recipient] = this.args;
-          const m = db.messages.get(id);
-          if (m && m.recipient === recipient) { m.acked_at = m.acked_at ?? ts; return { meta: { changes: 1 } }; }
-          return { meta: { changes: 0 } };
+          const [ts, recipient, ...ids] = this.args;
+          let changes = 0;
+          for (const id of ids) {
+            const m = db.messages.get(id);
+            if (m && m.recipient === recipient) { m.acked_at = m.acked_at ?? ts; changes++; }
+          }
+          return { meta: { changes } };
         }
         if (sql.includes("UPDATE messages SET delivered_at")) return { meta: { changes: 1 } };
         if (sql.startsWith("DELETE FROM messages")) {
@@ -381,4 +384,26 @@ test("relay retention days clamp to bounds and scheduled() cleans up", async () 
   await worker.scheduled({}, { DB: db }, { waitUntil: (p) => { waited = p; } });
   await waited;
   assert.equal(db.messages.size, 0);
+});
+
+// ADR-0018: batch ack of a full page (99 ids) must chunk under
+// D1's 100 bound-parameter cap, recipient-scoped.
+test("batch ack drains a full page under the D1 parameter cap", async () => {
+  const db = new FakeDB();
+  const env = { DB: db };
+  db.members.set("maestro", { token_hash: await sha256hex("tok-m"), revoked_at: null });
+  const nowISO = new Date().toISOString();
+  const ids = [];
+  for (let i = 0; i < 99; i++) {
+    const id = "hb-" + i;
+    ids.push(id);
+    db.messages.set(id, { id, sender: "worker-a", recipient: "maestro", body: "x", created_at: nowISO, acked_at: null });
+  }
+  const res = await worker.fetch(req("/ack", { body: { ids }, token: "tok-m" }), env);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).acked, 99);
+  assert.ok([...db.messages.values()].every((m) => m.acked_at));
+  // Single-id contract unchanged: unknown id is 404.
+  const missing = await worker.fetch(req("/ack", { body: { id: "nope-1" }, token: "tok-m" }), env);
+  assert.equal(missing.status, 404);
 });

@@ -817,9 +817,9 @@ func TestBatchAck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Batch ack by the wrong recipient acks nothing.
-	if err := alice.AckBatch(ctx, []string{"b-1", "b-2"}); err != nil {
-		t.Fatal(err)
+	// Batch ack by the wrong recipient acks nothing and says so.
+	if err := alice.AckBatch(ctx, []string{"b-1", "b-2"}); err == nil {
+		t.Fatal("wrong-recipient batch ack reported success")
 	}
 	if msgs, _ := bob.Inbox(ctx); len(msgs) != 3 {
 		t.Fatalf("wrong-recipient batch ack drained mail: %+v", msgs)

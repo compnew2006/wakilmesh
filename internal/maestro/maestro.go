@@ -552,10 +552,15 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 	if accepted.Duplicate {
 		// A replayed heartbeat is not a new beat: it must not
 		// refresh last-heartbeat/last-seen, clear the absence
-		// alert, ack mail, or trigger dispatch — otherwise a
-		// relay replaying an old envelope revives an absent
-		// member's presence. Exactly-once, like the generic
-		// envelope path.
+		// alert, or trigger dispatch — otherwise a relay
+		// replaying an old envelope revives an absent member's
+		// presence. Its acked IDs still apply (idempotent):
+		// if the first delivery died between envelope accept
+		// and AckQueue, the redelivery is the only chance to
+		// stop redelivering that mail.
+		if _, err := s.store.AckQueue(s.canonical(env.From), payload.AckedIDs, now); err != nil {
+			return SubmitResult{}, err
+		}
 		return SubmitResult{Duplicate: true}, nil
 	}
 	canonical := s.canonical(env.From)
@@ -1249,10 +1254,24 @@ func (s *Service) pollPage(ctx context.Context, messages []MailboxMessage, resul
 		decoded[i], decodeErr[i] = env, err
 		if err == nil && env.Type == protocol.MessageHeartbeat &&
 			(msg.Sender == env.From || s.store.NamesSameMember(msg.Sender, env.From)) {
-			latestHeartbeat[msg.Sender] = i
+			// Only a heartbeat that will actually move presence
+			// counts as the newest: it must open, be addressed
+			// to this maestro, and carry a valid signature from
+			// a roster member who is not revoked. A corrupt or
+			// forged newest heartbeat must not supersede valid
+			// ones queued before it.
 			if payload, err := protocol.OpenHeartbeat(env, s.identity); err == nil &&
-				len(payload.AckedIDs) == 0 {
-				coalescable[i] = true
+				env.To == s.cfg.Name {
+				if member, ok, err := s.store.GetMember(s.canonical(env.From)); err == nil && ok && !member.Revoked {
+					pub := member.PublicIdentity()
+					pub.Member = env.From
+					if env.Verify(pub) == nil {
+						latestHeartbeat[msg.Sender] = i
+						if len(payload.AckedIDs) == 0 {
+							coalescable[i] = true
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1263,13 +1282,16 @@ func (s *Service) pollPage(ctx context.Context, messages []MailboxMessage, resul
 		}
 		ids := coalesced
 		coalesced = nil
-		return s.mailbox.AckBatch(ctx, ids)
+		if err := s.mailbox.AckBatch(ctx, ids); err != nil {
+			return err
+		}
+		result.Coalesced += len(ids)
+		return nil
 	}
 	for i, msg := range messages {
 		if coalescable[i] {
 			if latest, ok := latestHeartbeat[msg.Sender]; ok && latest != i {
 				result.Received++
-				result.Coalesced++
 				coalesced = append(coalesced, msg.ID)
 				continue
 			}

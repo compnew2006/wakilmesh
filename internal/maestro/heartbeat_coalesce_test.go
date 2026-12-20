@@ -122,3 +122,39 @@ func TestPollNeverCoalescesAckCarryingHeartbeat(t *testing.T) {
 		t.Fatalf("ack lost, mail still pending: %+v", pending)
 	}
 }
+
+// A forged/corrupt newest heartbeat must not supersede a valid
+// one queued before it.
+func TestPollForgedNewestHeartbeatDoesNotSupersedeValid(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+
+	hb, err := protocol.NewHeartbeatEnvelope(f.worker, f.maestro.Public(),
+		protocol.HeartbeatPayload{SkillVersion: "skill-valid"}, "hb-valid", "hb-valid", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sendViaMailbox(t, hb)
+	// Same claimed name, different keys: signature will not verify
+	// against the roster.
+	impostor := mustIdentity(t, "worker-a", protocol.RoleWorker)
+	forged, err := protocol.NewHeartbeatEnvelope(impostor, f.maestro.Public(),
+		protocol.HeartbeatPayload{SkillVersion: "skill-forged"}, "hb-forged", "hb-forged", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sendViaMailbox(t, forged)
+
+	res, err := f.svc.PollMailbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Coalesced != 0 {
+		t.Fatalf("valid heartbeat coalesced behind forged newest: %+v", res)
+	}
+	member, ok, err := f.st.GetMember("worker-a")
+	if err != nil || !ok || member.LastHeartbeatAt == nil || member.SkillVersion != "skill-valid" {
+		t.Fatalf("presence/skill not from valid heartbeat: %+v ok=%v err=%v", member, ok, err)
+	}
+}

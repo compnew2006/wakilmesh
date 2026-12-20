@@ -318,18 +318,24 @@ async function handleAck(env, request, member) {
   if (!ids.length || ids.length > 100 || ids.some((id) => !ID_RE.test(id ?? ""))) {
     return json({ error: "bad_id" }, 400);
   }
-  const marks = ids.map((_, i) => `?${i + 3}`).join(",");
-  const updated = await env.DB.prepare(
-    `UPDATE messages SET acked_at = COALESCE(acked_at, ?1)
-     WHERE recipient = ?2 AND id IN (${marks})`,
-  )
-    .bind(now(), member, ...ids)
-    .run();
+  // Chunked: D1 caps bound parameters at 100 (see handleInbox).
+  let changes = 0;
+  for (let start = 0; start < ids.length; start += 50) {
+    const chunk = ids.slice(start, start + 50);
+    const marks = chunk.map((_, i) => `?${i + 3}`).join(",");
+    const updated = await env.DB.prepare(
+      `UPDATE messages SET acked_at = COALESCE(acked_at, ?1)
+       WHERE recipient = ?2 AND id IN (${marks})`,
+    )
+      .bind(now(), member, ...chunk)
+      .run();
+    changes += updated.meta.changes;
+  }
   if (ids.length === 1) {
-    if (!updated.meta.changes) return json({ error: "not_found" }, 404);
+    if (!changes) return json({ error: "not_found" }, 404);
     return json({ id: ids[0], acked: true });
   }
-  return json({ acked: updated.meta.changes });
+  return json({ acked: changes });
 }
 
 export default {
