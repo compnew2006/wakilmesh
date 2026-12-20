@@ -183,3 +183,31 @@ func TestMailboxSharedTransport(t *testing.T) {
 		t.Fatal("plaintext http to non-loopback accepted")
 	}
 }
+
+// ADR-0018: AckBatch against a relay that predates batch ack
+// (400 for the ids shape) falls back to individual acks.
+func TestAckBatchFallsBackOnOldRelay(t *testing.T) {
+	var acked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID  string   `json:"id"`
+			IDs []string `json:"ids"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if len(body.IDs) > 0 {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": "bad_id"})
+			return
+		}
+		acked = append(acked, body.ID)
+		json.NewEncoder(w).Encode(map[string]any{"id": body.ID, "acked": true})
+	}))
+	defer srv.Close()
+	c := &mailbox.Client{BaseURL: srv.URL, Member: "maestro", Token: "t"}
+	if err := c.AckBatch(context.Background(), []string{"a-1", "a-2", "a-3"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(acked) != 3 {
+		t.Fatalf("fallback acked=%v want 3 individual acks", acked)
+	}
+}

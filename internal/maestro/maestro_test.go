@@ -43,6 +43,7 @@ type fakeMailbox struct {
 	messages map[string]*fakeMessage
 	order    []string
 	failSend bool
+	ackCalls int
 }
 
 type fakeMessage struct {
@@ -151,16 +152,26 @@ func (f *fakeMailbox) handler() http.Handler {
 			w.WriteHeader(401)
 			return
 		}
-		var body struct{ ID string }
+		var body struct {
+			ID  string
+			IDs []string
+		}
 		json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		m, ok := f.messages[body.ID]
-		if !ok || m.Recipient != member {
-			w.WriteHeader(404)
-			return
+		f.ackCalls++
+		ids := body.IDs
+		if len(ids) == 0 {
+			ids = []string{body.ID}
 		}
-		m.Acked = true
+		for _, id := range ids {
+			m, ok := f.messages[id]
+			if !ok || m.Recipient != member {
+				w.WriteHeader(404)
+				return
+			}
+			m.Acked = true
+		}
 		json.NewEncoder(w).Encode(map[string]any{"id": body.ID, "acked": true})
 	})
 	return mux

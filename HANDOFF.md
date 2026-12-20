@@ -1,6 +1,23 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-18)
+## Current status (English summary, 2026-12-20)
+
+- **instinct-sa joined as reviewer (2026-12-20):** the
+  Saudi-number Instinct account installed WakilMesh, joined the
+  current team as `instinct-sa` (reviewer, wakilmesh/1.24.0)
+  through instant join with fingerprint recorded from its own
+  reply; auto-confirmed on match. Its join envelope waited
+  ~14 minutes behind ~1,926 backlogged mailbox messages, almost
+  all heartbeats accumulated while maestro serve was down.
+- **Heartbeat coalescing (ADR-0018, skill wakilmesh/1.25.0):**
+  on mailbox drain only the newest heartbeat per sender is
+  processed; superseded empty heartbeats are batch-acked
+  without a store write. Ack-carrying heartbeats are never
+  coalesced (ack IDs are sent exactly once). Relay and Worker
+  gain recipient-scoped batch ack; the mailbox client falls
+  back to individual acks on an older relay.
+
+## Previous status (2026-12-18)
 
 - **Separate team relay deployed (2026-12-18, owner order
   05:30 Cairo):** a second, fully separate relay for a new

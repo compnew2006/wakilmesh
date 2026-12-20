@@ -233,3 +233,52 @@ func (c *Client) Ack(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodPost, "/ack", map[string]string{"id": id}, nil)
 	return err
 }
+
+// AckBatch acknowledges many mailbox messages in one relay call.
+// It exists for backlog drains (ADR-0018): acking thousands of
+// superseded heartbeats one HTTP call at a time was the bottleneck
+// that let a join envelope wait behind a heartbeat backlog. A relay
+// that predates batch ack answers 400 for the ids shape; AckBatch
+// then falls back to individual acks so a new client still drains
+// against an old relay.
+func (c *Client) AckBatch(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	for _, id := range ids {
+		if !mailboxIDRE.MatchString(id) {
+			return fmt.Errorf("%w: invalid mailbox message id %q", ErrInvalidShape, id)
+		}
+	}
+	// Chunk at 50: the Worker relay's D1 store caps bound
+	// parameters at 100, and a full 100-id batch plus its other
+	// bindings would exceed it (the exact backlog size this
+	// exists to drain).
+	for start := 0; start < len(ids); start += 50 {
+		chunk := ids[start:min(start+50, len(ids))]
+		// acked is a count for batch, true for the single-id
+		// contract; only the count is checked.
+		var out struct {
+			Acked json.RawMessage `json:"acked"`
+		}
+		status, err := c.do(ctx, http.MethodPost, "/ack",
+			map[string][]string{"ids": chunk}, &out)
+		if err != nil {
+			if status != http.StatusBadRequest {
+				return err
+			}
+			for _, id := range chunk {
+				if err := c.Ack(ctx, id); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		var ackedCount int
+		if len(chunk) > 1 && json.Unmarshal(out.Acked, &ackedCount) == nil &&
+			ackedCount != len(chunk) {
+			return fmt.Errorf("mailbox: batch ack confirmed %d of %d ids", ackedCount, len(chunk))
+		}
+	}
+	return nil
+}

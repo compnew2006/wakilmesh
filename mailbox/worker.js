@@ -312,16 +312,30 @@ async function handleAck(env, request, member) {
   } catch {
     return json({ error: "bad_json" }, 400);
   }
-  const { id } = body ?? {};
-  if (!ID_RE.test(id ?? "")) return json({ error: "bad_id" }, 400);
-  const updated = await env.DB.prepare(
-    `UPDATE messages SET acked_at = COALESCE(acked_at, ?1)
-     WHERE id = ?2 AND recipient = ?3`,
-  )
-    .bind(now(), id, member)
-    .run();
-  if (!updated.meta.changes) return json({ error: "not_found" }, 404);
-  return json({ id, acked: true });
+  // Batch ack (ADR-0018): ids acks a whole drained page in one
+  // call; the single-id shape keeps its exact old contract.
+  const ids = Array.isArray(body?.ids) ? body.ids : body?.id ? [body.id] : [];
+  if (!ids.length || ids.length > 100 || ids.some((id) => !ID_RE.test(id ?? ""))) {
+    return json({ error: "bad_id" }, 400);
+  }
+  // Chunked: D1 caps bound parameters at 100 (see handleInbox).
+  let changes = 0;
+  for (let start = 0; start < ids.length; start += 50) {
+    const chunk = ids.slice(start, start + 50);
+    const marks = chunk.map((_, i) => `?${i + 3}`).join(",");
+    const updated = await env.DB.prepare(
+      `UPDATE messages SET acked_at = COALESCE(acked_at, ?1)
+       WHERE recipient = ?2 AND id IN (${marks})`,
+    )
+      .bind(now(), member, ...chunk)
+      .run();
+    changes += updated.meta.changes;
+  }
+  if (ids.length === 1) {
+    if (!changes) return json({ error: "not_found" }, 404);
+    return json({ id: ids[0], acked: true });
+  }
+  return json({ acked: changes });
 }
 
 export default {

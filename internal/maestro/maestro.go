@@ -552,10 +552,15 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 	if accepted.Duplicate {
 		// A replayed heartbeat is not a new beat: it must not
 		// refresh last-heartbeat/last-seen, clear the absence
-		// alert, ack mail, or trigger dispatch — otherwise a
-		// relay replaying an old envelope revives an absent
-		// member's presence. Exactly-once, like the generic
-		// envelope path.
+		// alert, or trigger dispatch — otherwise a relay
+		// replaying an old envelope revives an absent member's
+		// presence. Its acked IDs still apply (idempotent):
+		// if the first delivery died between envelope accept
+		// and AckQueue, the redelivery is the only chance to
+		// stop redelivering that mail.
+		if _, err := s.store.AckQueue(s.canonical(env.From), payload.AckedIDs, now); err != nil {
+			return SubmitResult{}, err
+		}
 		return SubmitResult{Duplicate: true}, nil
 	}
 	canonical := s.canonical(env.From)
@@ -1174,6 +1179,10 @@ type PollResult struct {
 	Duplicates int
 	Rejected   int
 	Forwarded  int
+	// Coalesced counts superseded heartbeats acked without
+	// processing because a newer heartbeat from the same member
+	// was in the same page (ADR-0018).
+	Coalesced int
 }
 
 func isRejection(err error) bool {
@@ -1223,9 +1232,75 @@ func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
 }
 
 func (s *Service) pollPage(ctx context.Context, messages []MailboxMessage, result *PollResult) error {
-	for _, msg := range messages {
-		result.Received++
+	// Heartbeat coalescing (ADR-0018): a backlog page can hold a
+	// hundred heartbeats from two members and nothing else; only
+	// the newest heartbeat per sender carries presence information,
+	// so superseded ones are acked in one batch without a store
+	// write each. Non-heartbeat mail is never coalesced and keeps
+	// its order; the newest heartbeat per member is processed in
+	// place, so presence and skill state stay exact.
+	decoded := make([]protocol.Envelope, len(messages))
+	decodeErr := make([]error, len(messages))
+	latestHeartbeat := map[string]int{}
+	// Only a heartbeat carrying no acked IDs may be coalesced: ack
+	// IDs are sent exactly once (the client marks them sent), so
+	// skipping an ack-carrying heartbeat would strand redelivery.
+	// The payload is sealed to the maestro, so emptiness is checked
+	// by opening it here; a heartbeat that does not open is
+	// processed normally and rejected by the usual path.
+	coalescable := make([]bool, len(messages))
+	for i, msg := range messages {
 		env, err := protocol.Decode([]byte(msg.Body))
+		decoded[i], decodeErr[i] = env, err
+		if err == nil && env.Type == protocol.MessageHeartbeat &&
+			(msg.Sender == env.From || s.store.NamesSameMember(msg.Sender, env.From)) {
+			// Only a heartbeat that will actually move presence
+			// counts as the newest: it must open, be addressed
+			// to this maestro, and carry a valid signature from
+			// a roster member who is not revoked. A corrupt or
+			// forged newest heartbeat must not supersede valid
+			// ones queued before it.
+			if payload, err := protocol.OpenHeartbeat(env, s.identity); err == nil &&
+				env.To == s.cfg.Name {
+				if member, ok, err := s.store.GetMember(s.canonical(env.From)); err == nil && ok && !member.Revoked {
+					pub := member.PublicIdentity()
+					pub.Member = env.From
+					if env.Verify(pub) == nil {
+						latestHeartbeat[msg.Sender] = i
+						if len(payload.AckedIDs) == 0 {
+							coalescable[i] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	var coalesced []string
+	flushCoalesced := func() error {
+		if len(coalesced) == 0 {
+			return nil
+		}
+		ids := coalesced
+		coalesced = nil
+		if err := s.mailbox.AckBatch(ctx, ids); err != nil {
+			return err
+		}
+		result.Coalesced += len(ids)
+		return nil
+	}
+	for i, msg := range messages {
+		if coalescable[i] {
+			if latest, ok := latestHeartbeat[msg.Sender]; ok && latest != i {
+				result.Received++
+				coalesced = append(coalesced, msg.ID)
+				continue
+			}
+		}
+		if err := flushCoalesced(); err != nil {
+			return err
+		}
+		result.Received++
+		env, err := decoded[i], decodeErr[i]
 		if err != nil {
 			_ = s.store.RejectUndecodable(msg.Sender, "undecodable_envelope", s.now())
 			result.Rejected++
@@ -1267,7 +1342,7 @@ func (s *Service) pollPage(ctx context.Context, messages []MailboxMessage, resul
 			return err
 		}
 	}
-	return nil
+	return flushCoalesced()
 }
 
 // raiseAlert persists an alert and notifies the sink when newly
