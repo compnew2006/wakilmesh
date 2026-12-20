@@ -9,6 +9,18 @@
   reply; auto-confirmed on match. Its join envelope waited
   ~14 minutes behind ~1,926 backlogged mailbox messages, almost
   all heartbeats accumulated while maestro serve was down.
+- **v1.25.0 released and broadcast (2026-12-20):** PR #66
+  merged after two independent review rounds (batch-ack
+  chunking under the D1 parameter cap, verified-newest
+  heartbeat, ack-count check). Release published with
+  maestro/client/relay linux/amd64, SHA256SUMS, and signed
+  `wakilmesh-1.25.0-manifest.json`. Maestro binary deployed
+  from the release first (checksum verified, previous kept as
+  `.prev-1.24.0-20261220`), serve restarted; both Contabo
+  relays updated to the 1.25.0 relay binary and healthz-ok.
+  Update broadcast assigned to instinct-sa, instinct781, and
+  member-b with deadline 2026-12-20 07:52 Cairo; announcements
+  pending at broadcast time, follow `maestro update-status`.
 - **Heartbeat coalescing (ADR-0018, skill wakilmesh/1.25.0):**
   on mailbox drain only the newest heartbeat per sender is
   processed; superseded empty heartbeats are batch-acked
