@@ -36,7 +36,7 @@ import (
 // board, ADR-0016; 1.23.0 adds the release update broadcast —
 // with every release the maestro deploys first, then sends the
 // update task to every present member and escalates to the
-// owner only past the accept deadline, ADR-0017; 1.25.0 gates
+// owner only past the accept deadline, ADR-0017; 1.24.0 gates
 // that broadcast on a published signed manifest — the command
 // fetches and checks it before any update task goes out; 1.25.0
 // coalesces superseded heartbeats on mailbox drain so a backlog

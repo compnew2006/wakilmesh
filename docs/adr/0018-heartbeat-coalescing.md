@@ -16,7 +16,7 @@ noise.
 
 - In each inbox page, only the newest heartbeat per sender is
   processed. Superseded heartbeats are acked without a store
-  write, in one batch.
+  write, in chunked batches.
 - A heartbeat carrying acked envelope IDs is **never** coalesced:
   ack IDs are sent exactly once (the client marks them sent when
   the relay accepts the heartbeat), so skipping one would strand
