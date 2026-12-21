@@ -63,3 +63,32 @@ func TestBoardProfileActivity(t *testing.T) {
 		t.Fatalf("sensitive working row rejected: %v", err)
 	}
 }
+
+// PR #68 review finding C: a long intro wraps instead of printing
+// raw on one line, and the platform always shows.
+func TestRenderWrapsLongProfileAndShowsPlatform(t *testing.T) {
+	board := sampleBoard()
+	board.Members[1].ProfileIntro = strings.TrimSpace(strings.Repeat("مراجعة كود وتوزيع مهام ", 12))
+	board.Members[1].ProfilePlatform = "muse"
+	rendered := Render(board)
+	if !strings.Contains(rendered, "[muse]") {
+		t.Fatalf("render missing platform:\n%s", rendered)
+	}
+	profileLines := 0
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.Contains(line, "profile:") || strings.HasPrefix(line, "           ") {
+			profileLines++
+			if len([]rune(line)) > profileRenderWidth+len("  profile: ") {
+				t.Fatalf("profile line over width (%d runes): %q", len([]rune(line)), line)
+			}
+		}
+	}
+	if profileLines < 2 {
+		t.Fatalf("long intro did not wrap (%d profile lines):\n%s", profileLines, rendered)
+	}
+	// Platform-only card still prints the platform.
+	board.Members[1].ProfileIntro = ""
+	if rendered := Render(board); !strings.Contains(rendered, "profile: [muse]") {
+		t.Fatalf("platform-only render missing platform:\n%s", rendered)
+	}
+}

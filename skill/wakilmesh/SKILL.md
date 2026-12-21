@@ -1312,4 +1312,8 @@ and who is actually free, without asking around.
   reduces them to numbers only — working duration, idle time
   before accepting, transition counts, whether a card existed
   at assignment — beside the review outcome label. No intro
-  text or member name ever exports.
+  text or member name ever exports. Masking a sensitive task's
+  id is display-only: the raw `member.activity_changed` audit
+  event keeps the raw `task_id` (and `from_task_id`) even for a
+  sensitive task, so treat the maestro audit log itself as
+  sensitive-task metadata.

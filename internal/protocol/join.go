@@ -156,6 +156,12 @@ const maxProfilePlatformBytes = 64
 // a short plain token. An empty profile is valid and clears the
 // stored card.
 func (p MemberProfile) Validate() error {
+	// A whitespace-only intro is not a clear: trimming it would
+	// silently wipe the stored card. Clearing is the empty intro,
+	// stated explicitly (PR #68 review, finding D).
+	if p.Intro != "" && strings.TrimSpace(p.Intro) == "" {
+		return errors.New("protocol: profile intro is whitespace only; send an empty intro to clear the card")
+	}
 	if utf8.RuneCountInString(p.Intro) > MaxProfileIntroRunes {
 		return fmt.Errorf("protocol: profile intro is %d runes, cap is %d",
 			utf8.RuneCountInString(p.Intro), MaxProfileIntroRunes)
@@ -243,6 +249,12 @@ func (p HeartbeatPayload) validate() error {
 		}
 	}
 	if p.Profile != nil {
+		// Reject a whitespace-only intro before trimming, so it
+		// cannot silently clear the stored card (finding D); an
+		// originally empty intro is the intended clear.
+		if err := p.Profile.Validate(); err != nil {
+			return err
+		}
 		// Normalize surrounding space once, at the boundary, so
 		// the stored card and every board render agree.
 		p.Profile.Intro = strings.TrimSpace(p.Profile.Intro)

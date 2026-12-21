@@ -57,6 +57,10 @@ func TestHeartbeatProfileActivityRejected(t *testing.T) {
 		// Intro over the 300-rune cap (Arabic runes count once).
 		{Profile: &MemberProfile{Intro: strings.Repeat("ع", MaxProfileIntroRunes+1)}},
 		{Profile: &MemberProfile{Intro: "line\nbreak"}},
+		// Whitespace-only intro must not silently clear the card
+		// (PR #68 review, finding D); empty is the intended clear.
+		{Profile: &MemberProfile{Intro: "   "}},
+		{Profile: &MemberProfile{Intro: " \t "}},
 		{Profile: &MemberProfile{Platform: "has space"}},
 		{Profile: &MemberProfile{Platform: strings.Repeat("x", 65)}},
 		{Activity: &MemberActivity{State: "thinking"}},

@@ -392,6 +392,45 @@ func IsTeamBoardType(typ protocol.MessageType) bool {
 	return false
 }
 
+// profileRenderWidth bounds one rendered profile line, in runes,
+// so a 300-rune intro wraps instead of running off the terminal.
+const profileRenderWidth = 72
+
+// wrapRunes wraps text to width runes per line on word boundaries,
+// hard-breaking a single word longer than the width.
+func wrapRunes(text string, width int) []string {
+	var lines []string
+	line := ""
+	flush := func() {
+		if line != "" {
+			lines = append(lines, line)
+			line = ""
+		}
+	}
+	for _, word := range strings.Fields(text) {
+		for len([]rune(word)) > width {
+			flush()
+			runes := []rune(word)
+			lines = append(lines, string(runes[:width]))
+			word = string(runes[width:])
+		}
+		switch {
+		case line == "":
+			line = word
+		case len([]rune(line))+1+len([]rune(word)) <= width:
+			line += " " + word
+		default:
+			flush()
+			line = word
+		}
+	}
+	flush()
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
 // Render prints the board rows for the CLIs (`client team`,
 // `maestro team`), one member per block, so both surfaces describe
 // the same board the same way — including what was omitted, review
@@ -401,11 +440,23 @@ func Render(board Board) string {
 	for _, member := range board.Members {
 		fmt.Fprintf(&out, "%s role=%s presence=%s\n", member.Name, member.Role, member.Presence)
 		if member.ProfileIntro != "" || member.ProfilePlatform != "" {
-			fmt.Fprintf(&out, "  profile: %s", member.ProfileIntro)
+			// Wrap a long intro (up to 300 runes) instead of
+			// printing it raw on one line, and always show the
+			// platform when set (PR #68 review, finding C).
+			text := member.ProfileIntro
 			if member.ProfilePlatform != "" {
-				fmt.Fprintf(&out, " [%s]", member.ProfilePlatform)
+				if text != "" {
+					text += " "
+				}
+				text += "[" + member.ProfilePlatform + "]"
 			}
-			out.WriteString("\n")
+			for i, line := range wrapRunes(text, profileRenderWidth) {
+				if i == 0 {
+					fmt.Fprintf(&out, "  profile: %s\n", line)
+				} else {
+					fmt.Fprintf(&out, "           %s\n", line)
+				}
+			}
 		}
 		switch member.Activity {
 		case ActivityIdle:
