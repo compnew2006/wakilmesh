@@ -102,3 +102,69 @@ func TestTouchHeartbeatStateProfileAndActivity(t *testing.T) {
 		t.Fatal("oversize intro accepted by store")
 	}
 }
+
+// PR #68 review finding A: a real v15-shaped members table (the
+// five v16 columns physically absent, not just version-stamped
+// back) migrates through the ALTER path: members survive, the
+// new columns take their defaults, and a profile write after
+// migration reads back.
+func TestSchemaV15MigratesToV16ProfileColumns(t *testing.T) {
+	st, path := openTemp(t)
+	seedTeam(t, st)
+	for _, col := range []string{
+		"profile_intro", "profile_platform",
+		"activity_state", "activity_task_id", "activity_at",
+	} {
+		if _, err := st.db.Exec(`ALTER TABLE members DROP COLUMN ` + col); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.db.Exec(
+		`UPDATE meta SET value = '15' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var version string
+	if err := reopened.db.QueryRow(
+		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != "16" {
+		t.Fatalf("schema_version=%q, want 16", version)
+	}
+	members, err := reopened.ListMembers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 3 {
+		t.Fatalf("members after migration = %d, want 3 (seed team)", len(members))
+	}
+	for _, m := range members {
+		if m.ProfileIntro != "" || m.ProfilePlatform != "" ||
+			m.ActivityState != "" || m.ActivityTaskID != "" || m.ActivityAt != nil {
+			t.Fatalf("migrated member %s has non-default profile/activity: %+v", m.Name, m)
+		}
+	}
+	// A profile/activity write on the migrated columns reads back.
+	t0 := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	profile := &protocol.MemberProfile{Intro: "بعد الترحيل", Platform: "muse"}
+	working := &protocol.MemberActivity{State: protocol.ActivityWorking, TaskID: "task-1"}
+	if err := reopened.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, profile, working, t0); err != nil {
+		t.Fatal(err)
+	}
+	member, _, err := reopened.GetMember("worker-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member.ProfileIntro != "بعد الترحيل" || member.ProfilePlatform != "muse" ||
+		member.ActivityState != "working" || member.ActivityTaskID != "task-1" {
+		t.Fatalf("post-migration profile write not readable: %+v", member)
+	}
+}

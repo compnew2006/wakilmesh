@@ -42,3 +42,41 @@ func TestLiveActivityExpiryAndMasking(t *testing.T) {
 		}
 	}
 }
+
+// PR #68 review finding B: presence/live-activity and the team
+// board share currentTaskState, so a declared working state
+// survives its task moving to awaiting_review or an owner pause
+// instead of reading unknown while the board shows it current.
+func TestCurrentTaskStateSharedByPresenceAndBoard(t *testing.T) {
+	occupying := []store.TaskState{
+		store.TaskAssigned, store.TaskRunning, store.TaskRepair,
+		store.TaskStuck, store.TaskOutcomeUnknown,
+		store.TaskAwaitingReview, store.TaskAwaitingTieBreak,
+		store.TaskEscalatedOwner, store.TaskAwaitingOwnerApproval,
+		store.TaskPausedOwner,
+	}
+	for _, state := range occupying {
+		if !currentTaskState(state) {
+			t.Fatalf("currentTaskState(%s) = false, want true", state)
+		}
+	}
+	finished := []store.TaskState{
+		store.TaskAccepted, store.TaskRejected, store.TaskCancelled,
+		store.TaskOutcomeResolved,
+	}
+	for _, state := range finished {
+		if currentTaskState(state) {
+			t.Fatalf("currentTaskState(%s) = true, want false", state)
+		}
+	}
+	// The live-activity consequence: working on a task now in
+	// awaiting_review still displays, because PresenceReport
+	// feeds liveActivity the currentTaskState set.
+	now := time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)
+	fresh := now.Add(-time.Minute)
+	member := store.Member{ActivityState: "working", ActivityTaskID: "task-1", ActivityAt: &fresh}
+	inFlight := []store.Task{{ID: "task-1", State: store.TaskAwaitingReview, Sensitivity: task.SensitivityNormal}}
+	if state, taskID := liveActivity(member, inFlight, now, 15*time.Minute); state != "working" || taskID != "task-1" {
+		t.Fatalf("awaiting_review working = (%q,%q), want (working,task-1)", state, taskID)
+	}
+}

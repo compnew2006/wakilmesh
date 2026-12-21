@@ -124,16 +124,18 @@ func PresenceReport(st *store.Store, cfg Config, now time.Time) ([]MemberPresenc
 	if err != nil {
 		return nil, err
 	}
+	// One predicate for "this task still occupies its member":
+	// currentTaskState, shared with the team board. A narrower
+	// presence set made a declared working state vanish the
+	// moment its task moved to awaiting_review/paused_owner
+	// while the board still showed the member busy with it
+	// (PR #68 review, finding B).
 	inFlight := make(map[string][]store.Task)
 	for _, t := range tasks {
-		if t.Assignee == "" {
+		if t.Assignee == "" || !currentTaskState(t.State) {
 			continue
 		}
-		switch t.State {
-		case store.TaskAssigned, store.TaskRunning, store.TaskRepair,
-			store.TaskStuck, store.TaskOutcomeUnknown:
-			inFlight[t.Assignee] = append(inFlight[t.Assignee], t)
-		}
+		inFlight[t.Assignee] = append(inFlight[t.Assignee], t)
 	}
 	rows := make([]MemberPresence, 0, len(members))
 	for _, member := range members {

@@ -40,14 +40,15 @@ import (
 // a team_board_rate_limited note saying when to ask again.
 const teamBoardAnswerInterval = 30 * time.Second
 
-// currentTaskState reports whether a task state means a member is
-// currently working on the task, for the team board. It is wider
-// than the presence in-flight set: a task waiting on review, a
-// tie-break, the owner, or an owner pause still occupies its
-// member, so teammates should see the member as busy with it.
+// currentTaskState reports whether a task state means the task
+// still occupies its member. It is the single predicate for the
+// team board and for presence/live-activity: a task waiting on
+// review, a tie-break, the owner, or an owner pause still
+// occupies its member, so teammates see the member as busy with
+// it and a declared working state survives those transitions.
 // Available/awaiting-assignment work has no member yet, and
 // terminal states (accepted, rejected, cancelled,
-// outcome_resolved) are finished work, which the board never
+// outcome_resolved) are finished work, which neither surface
 // shows.
 func currentTaskState(state store.TaskState) bool {
 	switch state {
