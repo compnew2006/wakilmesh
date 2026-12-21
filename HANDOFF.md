@@ -10,9 +10,24 @@
   activity expires with the heartbeat or the task, sensitive
   tasks mask the id. Profile/activity transitions are
   append-only audit events; the sidecar export reduces them to
-  numbers only beside the review label. Schema v16. PR open
-  for independent review (instinct781); not merged, not
-  broadcast — release follows the ADR-0017 path after review.
+  numbers only beside the review label. Schema v16. PR #68
+  merged (`ef02787`) after independent review rounds
+  (instinct781 accept-with-findings; A–D and F fixed before
+  merge, delta re-reviewed).
+- **v1.26.0 released and broadcast (2026-12-21):** release
+  published from main `ef02787` with maestro/client/relay
+  linux/amd64, SHA256SUMS, and signed
+  `wakilmesh-1.26.0-manifest.json`. Maestro binary deployed
+  first (previous kept as `.prev-1.25.0-20261221`), presence
+  verified showing activity; both Contabo relays updated to
+  the 1.26.0 relay binary and healthz-ok. Upgrade order is
+  load-bearing: a 1.26.0 member against a 1.25.0 maestro has
+  every heartbeat rejected. Update tasks assigned to
+  instinct781 and instinct-sa with deadline 2026-12-21 04:37
+  Cairo; member-b (1.19.0, full local queue rejecting
+  load_cap) deliberately not sent until its queue is cleared
+  in its own chat. Announcements pending at broadcast time,
+  follow `maestro update-status`.
 
 ## Previous status (2026-12-20)
 
