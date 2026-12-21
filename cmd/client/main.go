@@ -67,7 +67,7 @@ const usage = `usage: client <command> [flags]
   rename        rename this member locally after a maestro rename
                 (--from --to [--no-announce]; same keys, token unchanged)
   peer-rename   re-pin a renamed peer (--from --to --fingerprint)
-  config        update skill/capabilities/quiet hours/load caps
+  config        update skill/capabilities/profile/activity/quiet hours/load caps
   update-pin    pin the separate update-signing key (owner prompt)
   update-verify verify a signed update against the pinned key
   owner-direct-report    report direct owner intervention from your chat
@@ -747,6 +747,10 @@ func (c *cliEnv) cmdConfig(args []string) error {
 	identityPath := c.identityFlag(fs)
 	skill := fs.String("skill", "", "installed skill version")
 	capabilities := fs.String("capabilities", "", "comma-separated capabilities")
+	profileIntro := fs.String("profile-intro", "", "profile card intro, up to 300 runes, shown to teammates (empty clears it; never put secrets in it)")
+	profilePlatform := fs.String("profile-platform", "", "profile card platform, e.g. muse or instinct")
+	activity := fs.String("activity", "", "live state carried on heartbeats: idle|working (empty stops declaring one)")
+	activityTask := fs.String("activity-task", "", "task id for --activity working")
 	quietStart := fs.String("quiet-start", "", "quiet hours start HH:MM (with --quiet-end; both empty via --quiet-off)")
 	quietEnd := fs.String("quiet-end", "", "quiet hours end HH:MM")
 	quietOff := fs.Bool("quiet-off", false, "disable quiet hours")
@@ -765,6 +769,18 @@ func (c *cliEnv) cmdConfig(args []string) error {
 	if visited["capabilities"] {
 		caps := parseCapabilities(*capabilities)
 		upd.Capabilities = &caps
+	}
+	if visited["profile-intro"] {
+		upd.ProfileIntro = profileIntro
+	}
+	if visited["profile-platform"] {
+		upd.ProfilePlatform = profilePlatform
+	}
+	if visited["activity"] {
+		upd.ActivityState = activity
+	}
+	if visited["activity-task"] {
+		upd.ActivityTaskID = activityTask
 	}
 	if *quietOff {
 		empty := ""

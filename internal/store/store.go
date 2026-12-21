@@ -68,13 +68,19 @@ import (
 // order/ack record. v15 (instant join, ADR-0015) adds
 // invites.instant and invites.expected_fingerprint; older invites
 // default to non-instant with no expectation, never retro-confirmed.
+// v16 (member profile + live activity, owner order 2026-12-21)
+// adds members.profile_intro/profile_platform (the member's
+// self-declared card, display only) and
+// members.activity_state/activity_task_id/activity_at (the live
+// state from the member's last heartbeat; it expires with the
+// heartbeat and is never a content record).
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 15
+const schemaVersion = 16
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -157,7 +163,12 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL,
 			last_seen_at INTEGER,
 			last_announce_at INTEGER,
-			last_heartbeat_at INTEGER)`,
+			last_heartbeat_at INTEGER,
+			profile_intro TEXT NOT NULL DEFAULT '',
+			profile_platform TEXT NOT NULL DEFAULT '',
+			activity_state TEXT NOT NULL DEFAULT '',
+			activity_task_id TEXT NOT NULL DEFAULT '',
+			activity_at INTEGER)`,
 		`CREATE TABLE IF NOT EXISTS invites (
 			hash BLOB PRIMARY KEY,
 			member TEXT NOT NULL,
@@ -775,6 +786,11 @@ func (s *Store) migrate() error {
 	for _, col := range []struct{ name, ddl string }{
 		{"last_announce_at", `ALTER TABLE members ADD COLUMN last_announce_at INTEGER`},
 		{"last_heartbeat_at", `ALTER TABLE members ADD COLUMN last_heartbeat_at INTEGER`},
+		{"profile_intro", `ALTER TABLE members ADD COLUMN profile_intro TEXT NOT NULL DEFAULT ''`},
+		{"profile_platform", `ALTER TABLE members ADD COLUMN profile_platform TEXT NOT NULL DEFAULT ''`},
+		{"activity_state", `ALTER TABLE members ADD COLUMN activity_state TEXT NOT NULL DEFAULT ''`},
+		{"activity_task_id", `ALTER TABLE members ADD COLUMN activity_task_id TEXT NOT NULL DEFAULT ''`},
+		{"activity_at", `ALTER TABLE members ADD COLUMN activity_at INTEGER`},
 	} {
 		if err := s.addColumnIfMissing("members", col.name, col.ddl); err != nil {
 			return err

@@ -64,13 +64,23 @@ func (c *cliEnv) cmdPresence(args []string) error {
 		if len(running) > 0 {
 			runningText = strings.Join(running, ",")
 		}
+		activity := row.Activity
+		if activity == "" {
+			activity = "unknown"
+		}
+		if row.ActivityTaskID != "" {
+			activity += "(" + row.ActivityTaskID + ")"
+		}
 		fmt.Fprintf(c.stdout,
-			"%s presence=%s role=%s %s skill=%s last_announce=%s last_heartbeat=%s last_seen=%s running_tasks=%s\n",
-			m.Name, row.State, m.CurrentRole, confirmed, m.SkillVersion,
+			"%s presence=%s activity=%s role=%s %s skill=%s last_announce=%s last_heartbeat=%s last_seen=%s running_tasks=%s\n",
+			m.Name, row.State, activity, m.CurrentRole, confirmed, m.SkillVersion,
 			formatStamp(m.LastAnnounceAt, row.AnnounceAge),
 			formatStamp(m.LastHeartbeatAt, row.HeartbeatAge),
 			formatStamp(m.LastSeenAt, row.SeenAge),
 			runningText)
+		if m.ProfileIntro != "" || m.ProfilePlatform != "" {
+			fmt.Fprintf(c.stdout, "  profile: %s [%s]\n", m.ProfileIntro, m.ProfilePlatform)
+		}
 	}
 	return nil
 }

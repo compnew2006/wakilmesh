@@ -1,6 +1,20 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-20)
+## Current status (English summary, 2026-12-21)
+
+- **Member profile card + live activity (ADR-0019, skill
+  wakilmesh/1.26.0, owner order 2026-12-21 01:46 Cairo):**
+  optional profile (intro ≤300 runes + platform) and
+  idle/working activity fields on the signed heartbeat; shown
+  on the team board, `maestro presence`, and `maestro members`;
+  activity expires with the heartbeat or the task, sensitive
+  tasks mask the id. Profile/activity transitions are
+  append-only audit events; the sidecar export reduces them to
+  numbers only beside the review label. Schema v16. PR open
+  for independent review (instinct781); not merged, not
+  broadcast — release follows the ADR-0017 path after review.
+
+## Previous status (2026-12-20)
 
 - **instinct-sa joined as reviewer (2026-12-20):** the
   Saudi-number Instinct account installed WakilMesh, joined the

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // PresenceState is a member's freshness state for dispatch and
@@ -42,6 +43,44 @@ type MemberPresence struct {
 	HeartbeatAge *time.Duration
 	SeenAge      *time.Duration
 	RunningTasks []store.Task
+	// Activity is the member's live state (idle/working) when it
+	// is still fresh and, for working, the named task is still
+	// in flight for this member. Empty means unknown: the member
+	// never declared one, the heartbeat carrying it went stale,
+	// or the task finished. ActivityTaskID is set only with
+	// Activity == "working".
+	Activity       string
+	ActivityTaskID string
+}
+
+// liveActivity derives the displayable live state for one member
+// at now. A declared state expires with the heartbeat that
+// carried it (present window), and a working state whose task is
+// no longer in flight for the member is finished work, not a
+// live state — both read as unknown, never as a stale claim.
+func liveActivity(member store.Member, inFlight []store.Task, now time.Time, presentWithin time.Duration) (string, string) {
+	if member.ActivityState == "" || member.ActivityAt == nil {
+		return "", ""
+	}
+	if now.Sub(*member.ActivityAt) > presentWithin {
+		return "", ""
+	}
+	switch member.ActivityState {
+	case "idle":
+		return "idle", ""
+	case "working":
+		for _, t := range inFlight {
+			if t.ID == member.ActivityTaskID {
+				if t.Sensitivity == task.SensitivitySensitive {
+					// Busy, yes; which task, no — the board's
+					// sensitive rule covers the activity row too.
+					return "working", ""
+				}
+				return "working", member.ActivityTaskID
+			}
+		}
+	}
+	return "", ""
 }
 
 // presenceStateAt computes the state for one member at now.
@@ -85,26 +124,31 @@ func PresenceReport(st *store.Store, cfg Config, now time.Time) ([]MemberPresenc
 	if err != nil {
 		return nil, err
 	}
+	// One predicate for "this task still occupies its member":
+	// currentTaskState, shared with the team board. A narrower
+	// presence set made a declared working state vanish the
+	// moment its task moved to awaiting_review/paused_owner
+	// while the board still showed the member busy with it
+	// (PR #68 review, finding B).
 	inFlight := make(map[string][]store.Task)
 	for _, t := range tasks {
-		if t.Assignee == "" {
+		if t.Assignee == "" || !currentTaskState(t.State) {
 			continue
 		}
-		switch t.State {
-		case store.TaskAssigned, store.TaskRunning, store.TaskRepair,
-			store.TaskStuck, store.TaskOutcomeUnknown:
-			inFlight[t.Assignee] = append(inFlight[t.Assignee], t)
-		}
+		inFlight[t.Assignee] = append(inFlight[t.Assignee], t)
 	}
 	rows := make([]MemberPresence, 0, len(members))
 	for _, member := range members {
+		activity, activityTask := liveActivity(member, inFlight[member.Name], now, cfg.TaskAvailableSeenWithin)
 		rows = append(rows, MemberPresence{
-			Member:       member,
-			State:        presenceStateAt(member, now, cfg.TaskAvailableSeenWithin, cfg.PresenceStaleWithin),
-			AnnounceAge:  ageOf(member.LastAnnounceAt, now),
-			HeartbeatAge: ageOf(member.LastHeartbeatAt, now),
-			SeenAge:      ageOf(member.LastSeenAt, now),
-			RunningTasks: inFlight[member.Name],
+			Member:         member,
+			State:          presenceStateAt(member, now, cfg.TaskAvailableSeenWithin, cfg.PresenceStaleWithin),
+			AnnounceAge:    ageOf(member.LastAnnounceAt, now),
+			HeartbeatAge:   ageOf(member.LastHeartbeatAt, now),
+			SeenAge:        ageOf(member.LastSeenAt, now),
+			RunningTasks:   inFlight[member.Name],
+			Activity:       activity,
+			ActivityTaskID: activityTask,
 		})
 	}
 	return rows, nil

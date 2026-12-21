@@ -125,6 +125,56 @@ class ExportTest(unittest.TestCase):
                           "because reasons"):
             self.assertNotIn(forbidden, blob)
 
+    def test_profile_activity_features_cleaned(self):
+        # Raw layer: profile/activity audit transitions for the
+        # assignee, joined to the task by id. Cleaned layer:
+        # numbers/booleans only — no intro text, no member name.
+        conn = sqlite3.connect(self.db)
+        base = 1_700_000_000 * NANOS
+        conn.execute(
+            "UPDATE tasks SET assigned_at=?, accepted_at=? WHERE task_id=?",
+            (base + 600 * NANOS, base + 900 * NANOS, "task-secret-1"),
+        )
+        rows = [
+            (10, base + 60 * NANOS, "maestro", "member.profile_changed",
+             "member-a", '{"platform": "muse", "intro_runes": 42}'),
+            (11, base + 300 * NANOS, "maestro", "member.activity_changed",
+             "member-a",
+             '{"from": "", "to": "idle", "from_task_id": "", "task_id": ""}'),
+            (12, base + 960 * NANOS, "maestro", "member.activity_changed",
+             "member-a",
+             '{"from": "idle", "to": "working", "from_task_id": "",'
+             ' "task_id": "task-secret-1"}'),
+            (13, base + 4500 * NANOS, "maestro", "member.activity_changed",
+             "member-a",
+             '{"from": "working", "to": "idle",'
+             ' "from_task_id": "task-secret-1", "task_id": ""}'),
+        ]
+        for seq, at, actor, kind, subject, detail in rows:
+            conn.execute(
+                "INSERT INTO audit VALUES (?,?,?,?,?,?,?,?)",
+                (seq, at, actor, kind, subject, detail, b"", b""),
+            )
+        conn.commit()
+        conn.close()
+
+        examples = export_examples(self.db)
+        blob = "\n".join(e.to_json() for e in examples)
+        self.assertNotIn("member-a", blob)
+        self.assertNotIn("intro_runes", blob)
+        ref = hashlib.sha256(b"task-secret-1").hexdigest()[:12]
+        ex = next(e for e in examples if e.task_ref == ref)
+        self.assertTrue(ex.labeled)  # joins beside the review label
+        self.assertEqual(ex.activity_transitions, 1)
+        self.assertEqual(ex.working_seconds, 3540.0)
+        self.assertEqual(ex.idle_before_accept_seconds, 600.0)
+        self.assertTrue(ex.profile_present_at_assignment)
+        # Other tasks of the same member: zero transitions onto
+        # them, zero working time — not this task's numbers.
+        other = next(e for e in examples if e.task_ref != ref)
+        self.assertEqual(other.activity_transitions, 0)
+        self.assertEqual(other.working_seconds, 0.0)
+
     def test_outcome_labels_from_real_round_states(self):
         examples = export_examples(self.db)
         labeled = [e for e in examples if e.labeled]

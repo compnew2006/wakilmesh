@@ -7,8 +7,14 @@ columns from ``tasks``, ``review_rounds`` and ``audit`` (kind/subject
 only, for sensitivity-raise detection).
 
 It never reads: task titles, assign payloads, classification reasons,
-member names, envelope IDs, audit details, queue payloads, or any other
-raw client record. Task IDs leave only as truncated SHA-256 refs.
+envelope IDs, queue payloads, or any other raw client record. Task IDs
+leave only as truncated SHA-256 refs. The assignee name is read only to
+join profile/activity audit transitions to the task and never exports.
+Audit details are read for exactly two kinds, through a field
+allowlist: member.profile_changed (intro_runes only — the intro text
+is not in the audit log and never exports) and
+member.activity_changed (from/to/task_id, reduced to counts and
+durations).
 
 Outcome labels come from ``review_rounds.state``, the column the Go
 store actually writes on every decided round (internal/store/reviews.go:
@@ -105,12 +111,89 @@ def _duration_seconds(task: sqlite3.Row, rounds: list[sqlite3.Row]) -> float | N
     return None
 
 
+def _audit_events(conn, kind, subject):
+    """(at_nanos, detail-dict) rows for one audit kind+subject."""
+    rows = conn.execute(
+        "SELECT at, detail FROM audit WHERE kind = ? AND subject = ? ORDER BY at, seq",
+        (kind, subject),
+    ).fetchall()
+    events = []
+    for r in rows:
+        try:
+            detail = json.loads(r["detail"] or "{}")
+        except json.JSONDecodeError:
+            detail = {}
+        events.append((r["at"], detail if isinstance(detail, dict) else {}))
+    return events
+
+
+def _activity_features(conn, task):
+    """Cleaned activity numbers for one task, or all-None.
+
+    Derived from the assignee's member.activity_changed audit
+    transitions (raw layer), joined by task id so the row sits
+    beside the review/owner outcome label (golden layer). Only
+    counts and durations leave; states and ids stay in the DB.
+    """
+    none = (None, None, None)
+    assignee = task["assignee"]
+    if not assignee:
+        return none
+    events = _audit_events(conn, "member.activity_changed", assignee)
+    if not events:
+        return none
+    task_id = task["task_id"]
+    transitions = sum(1 for _, d in events if d.get("task_id") == task_id)
+    # Working intervals on this task: a transition into
+    # working(task) opens one; the member's next transition (any
+    # state/task) or the task's last update closes it.
+    working = 0.0
+    opened = None
+    for at, d in events:
+        if opened is not None:
+            working += max(0, at - opened) / _NANOS
+            opened = None
+        if d.get("to") == "working" and d.get("task_id") == task_id:
+            opened = at
+    if opened is not None:
+        working += max(0, task["updated_at"] - opened) / _NANOS
+    idle_before = None
+    if task["accepted_at"]:
+        prior = [(at, d) for at, d in events if at <= task["accepted_at"]]
+        if prior and prior[-1][1].get("to") == "idle":
+            idle_before = (task["accepted_at"] - prior[-1][0]) / _NANOS
+    return transitions, working, idle_before
+
+
+def _profile_present(conn, task):
+    """Was a profile card declared at assignment time?
+
+    Latest member.profile_changed for the assignee at or before
+    assignment (else creation): intro_runes > 0 means a card was
+    present. None when unobservable. The intro text is never read.
+    """
+    assignee = task["assignee"]
+    if not assignee:
+        return None
+    at_limit = task["assigned_at"] or task["created_at"]
+    events = [
+        (at, d)
+        for at, d in _audit_events(conn, "member.profile_changed", assignee)
+        if at <= at_limit
+    ]
+    if not events:
+        return None
+    runes = events[-1][1].get("intro_runes")
+    return bool(runes) if isinstance(runes, int) else None
+
+
 def _export(conn: sqlite3.Connection, limit: int) -> list[Example]:
     tasks = conn.execute(
         """
         SELECT task_id, mode, sensitivity, side_effect_class, state,
                attempt, deadline, created_at, updated_at,
-               repair_rounds, sensitive_actions
+               repair_rounds, sensitive_actions,
+               assignee, assigned_at, accepted_at
         FROM tasks ORDER BY created_at DESC LIMIT ?
         """,
         (limit,),
@@ -153,6 +236,7 @@ def _export(conn: sqlite3.Connection, limit: int) -> list[Example]:
         if not isinstance(actions, list):
             actions = []
 
+        transitions, working, idle_before = _activity_features(conn, t)
         ex = Example(
             task_ref=_task_ref(task_id),
             sensitivity=t["sensitivity"],
@@ -170,6 +254,10 @@ def _export(conn: sqlite3.Connection, limit: int) -> list[Example]:
             sensitivity_raised=bool(raised),
             review_rounds=len(rounds),
             required_reviewers=required,
+            activity_transitions=transitions,
+            working_seconds=working,
+            idle_before_accept_seconds=idle_before,
+            profile_present_at_assignment=_profile_present(conn, t),
             synthetic=False,
             source="maestro-export",
         )

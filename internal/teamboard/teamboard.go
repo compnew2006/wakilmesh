@@ -122,12 +122,33 @@ type CurrentTask struct {
 // cap or the byte budget left out, so a trimmed row says so
 // instead of looking complete.
 type Member struct {
-	Name         string        `json:"name"`
-	Role         protocol.Role `json:"role"`
-	Presence     string        `json:"presence"`
-	CurrentTasks []CurrentTask `json:"current_tasks"`
-	OmittedTasks int           `json:"omitted_tasks,omitempty"`
+	Name     string        `json:"name"`
+	Role     protocol.Role `json:"role"`
+	Presence string        `json:"presence"`
+	// ProfileIntro / ProfilePlatform are the member's
+	// self-declared card (owner order 2026-12-21), shown so
+	// teammates know what each member is good at. Optional: a
+	// pre-1.26 maestro omits them, and a member with no card
+	// shows none.
+	ProfileIntro    string `json:"profile_intro,omitempty"`
+	ProfilePlatform string `json:"profile_platform,omitempty"`
+	// Activity is the member's live state from its last
+	// heartbeat: idle, or working (on ActivityTaskID when the
+	// task is not sensitive). Empty means unknown — never
+	// declared, heartbeat stale, or the task finished.
+	Activity       string        `json:"activity,omitempty"`
+	ActivityTaskID string        `json:"activity_task_id,omitempty"`
+	CurrentTasks   []CurrentTask `json:"current_tasks"`
+	OmittedTasks   int           `json:"omitted_tasks,omitempty"`
 }
+
+// Activity values a board row can carry. They mirror the
+// heartbeat activity states; empty (unknown) is the third,
+// implicit value.
+const (
+	ActivityIdle    = "idle"
+	ActivityWorking = "working"
+)
 
 // Board is a team.board payload (maestro -> the asking member
 // only): the confirmed, non-revoked roster at GeneratedAt.
@@ -233,6 +254,34 @@ func (b Board) validateShape() error {
 		}
 		if !ValidPresence(member.Presence) {
 			return fmt.Errorf("%w: member %q has unknown presence %q", ErrInvalidPayload, member.Name, member.Presence)
+		}
+		if err := (protocol.MemberProfile{
+			Intro: member.ProfileIntro, Platform: member.ProfilePlatform,
+		}).Validate(); err != nil {
+			return fmt.Errorf("%w: member %q profile: %v", ErrInvalidPayload, member.Name, err)
+		}
+		switch member.Activity {
+		case "":
+			if member.ActivityTaskID != "" {
+				return fmt.Errorf("%w: member %q has activity_task_id with no activity",
+					ErrInvalidPayload, member.Name)
+			}
+		case ActivityIdle:
+			if member.ActivityTaskID != "" {
+				return fmt.Errorf("%w: member %q is idle with activity_task_id %q",
+					ErrInvalidPayload, member.Name, member.ActivityTaskID)
+			}
+		case ActivityWorking:
+			// ActivityTaskID may be empty: sensitive work shows
+			// busy without naming the task.
+			if member.ActivityTaskID != "" {
+				if err := validTaskID(member.ActivityTaskID); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("%w: member %q has unknown activity %q",
+				ErrInvalidPayload, member.Name, member.Activity)
 		}
 		if member.OmittedTasks < 0 {
 			return fmt.Errorf("%w: member %q omitted_tasks is %d",
@@ -343,6 +392,45 @@ func IsTeamBoardType(typ protocol.MessageType) bool {
 	return false
 }
 
+// profileRenderWidth bounds one rendered profile line, in runes,
+// so a 300-rune intro wraps instead of running off the terminal.
+const profileRenderWidth = 72
+
+// wrapRunes wraps text to width runes per line on word boundaries,
+// hard-breaking a single word longer than the width.
+func wrapRunes(text string, width int) []string {
+	var lines []string
+	line := ""
+	flush := func() {
+		if line != "" {
+			lines = append(lines, line)
+			line = ""
+		}
+	}
+	for _, word := range strings.Fields(text) {
+		for len([]rune(word)) > width {
+			flush()
+			runes := []rune(word)
+			lines = append(lines, string(runes[:width]))
+			word = string(runes[width:])
+		}
+		switch {
+		case line == "":
+			line = word
+		case len([]rune(line))+1+len([]rune(word)) <= width:
+			line += " " + word
+		default:
+			flush()
+			line = word
+		}
+	}
+	flush()
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
 // Render prints the board rows for the CLIs (`client team`,
 // `maestro team`), one member per block, so both surfaces describe
 // the same board the same way — including what was omitted, review
@@ -351,6 +439,35 @@ func Render(board Board) string {
 	var out strings.Builder
 	for _, member := range board.Members {
 		fmt.Fprintf(&out, "%s role=%s presence=%s\n", member.Name, member.Role, member.Presence)
+		if member.ProfileIntro != "" || member.ProfilePlatform != "" {
+			// Wrap a long intro (up to 300 runes) instead of
+			// printing it raw on one line, and always show the
+			// platform when set (PR #68 review, finding C).
+			text := member.ProfileIntro
+			if member.ProfilePlatform != "" {
+				if text != "" {
+					text += " "
+				}
+				text += "[" + member.ProfilePlatform + "]"
+			}
+			for i, line := range wrapRunes(text, profileRenderWidth) {
+				if i == 0 {
+					fmt.Fprintf(&out, "  profile: %s\n", line)
+				} else {
+					fmt.Fprintf(&out, "           %s\n", line)
+				}
+			}
+		}
+		switch member.Activity {
+		case ActivityIdle:
+			out.WriteString("  activity: idle\n")
+		case ActivityWorking:
+			if member.ActivityTaskID != "" {
+				fmt.Fprintf(&out, "  activity: working on %s\n", member.ActivityTaskID)
+			} else {
+				out.WriteString("  activity: working\n")
+			}
+		}
 		if len(member.CurrentTasks) == 0 && member.OmittedTasks == 0 {
 			out.WriteString("  current task: none\n")
 			continue

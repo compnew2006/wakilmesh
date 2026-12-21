@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // JoinPayload is the body of a joining member's first
@@ -131,13 +134,104 @@ func OpenJoin(env Envelope, maestro *Identity) (JoinPayload, error) {
 	return payload, nil
 }
 
+// MemberProfile is a member's self-declared profile card (owner
+// order 2026-12-21): a short intro of what the member is good at
+// and the platform it runs on. It is display data for the team
+// board, never an authorization input, and it must never carry
+// secrets: the intro is shown to every confirmed teammate.
+type MemberProfile struct {
+	Intro    string `json:"intro,omitempty"`
+	Platform string `json:"platform,omitempty"`
+}
+
+// MaxProfileIntroRunes caps the profile intro. The cap counts
+// runes, not bytes, so an Arabic intro gets the same room as an
+// English one.
+const MaxProfileIntroRunes = 300
+
+const maxProfilePlatformBytes = 64
+
+// Validate checks the profile shape: intro at most
+// MaxProfileIntroRunes runes with no control characters, platform
+// a short plain token. An empty profile is valid and clears the
+// stored card.
+func (p MemberProfile) Validate() error {
+	// A whitespace-only intro is not a clear: trimming it would
+	// silently wipe the stored card. Clearing is the empty intro,
+	// stated explicitly (PR #68 review, finding D).
+	if p.Intro != "" && strings.TrimSpace(p.Intro) == "" {
+		return errors.New("protocol: profile intro is whitespace only; send an empty intro to clear the card")
+	}
+	if utf8.RuneCountInString(p.Intro) > MaxProfileIntroRunes {
+		return fmt.Errorf("protocol: profile intro is %d runes, cap is %d",
+			utf8.RuneCountInString(p.Intro), MaxProfileIntroRunes)
+	}
+	for _, r := range p.Intro {
+		if unicode.IsControl(r) {
+			return errors.New("protocol: profile intro carries a control character")
+		}
+	}
+	if len(p.Platform) > maxProfilePlatformBytes {
+		return fmt.Errorf("protocol: profile platform is %d bytes, cap is %d",
+			len(p.Platform), maxProfilePlatformBytes)
+	}
+	for _, r := range p.Platform {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return fmt.Errorf("protocol: invalid profile platform %q", p.Platform)
+		}
+	}
+	return nil
+}
+
+// MemberActivity is a member's self-declared live state (owner
+// order 2026-12-21): idle, or working on one named task. It rides
+// the heartbeat, so it is only as fresh as the last heartbeat and
+// expires with it; it carries no content, only the state and the
+// task id, so it can never become a content monitor.
+type MemberActivity struct {
+	State  string `json:"state"`
+	TaskID string `json:"task_id,omitempty"`
+}
+
+// Activity states a heartbeat can declare. The set is closed.
+const (
+	ActivityIdle    = "idle"
+	ActivityWorking = "working"
+)
+
+// Validate checks the activity shape: a known state, a task id
+// exactly when working, and no task id when idle.
+func (a MemberActivity) Validate() error {
+	switch a.State {
+	case ActivityIdle:
+		if a.TaskID != "" {
+			return errors.New("protocol: idle activity carries a task_id")
+		}
+	case ActivityWorking:
+		if !validName(a.TaskID) {
+			return fmt.Errorf("protocol: working activity has invalid task_id %q", a.TaskID)
+		}
+	default:
+		return fmt.Errorf("protocol: unknown activity state %q", a.State)
+	}
+	return nil
+}
+
 // HeartbeatPayload is the heartbeat body: the member's skill version
 // and the envelope IDs it has durably received, so the maestro can
 // stop redelivering them. It is sealed to the maestro; the mailbox
 // relay learns neither skill version nor ack state.
+//
+// Profile and Activity are optional (owner order 2026-12-21): a
+// pre-1.26 member omits both and the maestro keeps whatever it
+// holds; a member that sends Profile replaces its stored card
+// (an empty profile clears it), and Activity is the member's
+// live state as of this heartbeat.
 type HeartbeatPayload struct {
-	SkillVersion string   `json:"skill_version,omitempty"`
-	AckedIDs     []string `json:"acked_ids,omitempty"`
+	SkillVersion string          `json:"skill_version,omitempty"`
+	AckedIDs     []string        `json:"acked_ids,omitempty"`
+	Profile      *MemberProfile  `json:"profile,omitempty"`
+	Activity     *MemberActivity `json:"activity,omitempty"`
 }
 
 const maxAckedIDs = 500
@@ -152,6 +246,26 @@ func (p HeartbeatPayload) validate() error {
 	for _, id := range p.AckedIDs {
 		if !validName(id) {
 			return fmt.Errorf("protocol: invalid acked id %q", id)
+		}
+	}
+	if p.Profile != nil {
+		// Reject a whitespace-only intro before trimming, so it
+		// cannot silently clear the stored card (finding D); an
+		// originally empty intro is the intended clear.
+		if err := p.Profile.Validate(); err != nil {
+			return err
+		}
+		// Normalize surrounding space once, at the boundary, so
+		// the stored card and every board render agree.
+		p.Profile.Intro = strings.TrimSpace(p.Profile.Intro)
+		p.Profile.Platform = strings.TrimSpace(p.Profile.Platform)
+		if err := p.Profile.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.Activity != nil {
+		if err := p.Activity.Validate(); err != nil {
+			return err
 		}
 	}
 	return nil

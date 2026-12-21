@@ -180,7 +180,7 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 		} else {
 			if _, err := tx.Exec(
 				`INSERT INTO members (`+memberColumns+`)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL)`,
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', NULL)`,
 				join.Identity.Member, join.Identity.Role, join.Identity.Role, join.Identity.Role,
 				join.Identity.SigningPublicKey, join.Identity.EncryptionPublicKey,
 				fingerprint, boolInt(autoConfirm), join.SkillVersion, string(capsJSON),

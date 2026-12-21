@@ -419,6 +419,9 @@ func (c *cliEnv) cmdMembers(args []string) error {
 		}
 		fmt.Fprintf(c.stdout, "%s role=%s default=%s %s skill=%s last_seen=%s fingerprint=%s\n",
 			m.Name, m.CurrentRole, m.DefaultRole, state, m.SkillVersion, lastSeen, m.Fingerprint)
+		if m.ProfileIntro != "" || m.ProfilePlatform != "" {
+			fmt.Fprintf(c.stdout, "  profile: %s [%s]\n", m.ProfileIntro, m.ProfilePlatform)
+		}
 	}
 	printAliases(c, st)
 	return nil

@@ -564,7 +564,7 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 		return SubmitResult{Duplicate: true}, nil
 	}
 	canonical := s.canonical(env.From)
-	if err := s.store.TouchHeartbeat(canonical, payload.SkillVersion, now); err != nil {
+	if err := s.store.TouchHeartbeatState(canonical, payload.SkillVersion, payload.Profile, payload.Activity, now); err != nil {
 		return SubmitResult{}, err
 	}
 	if _, err := s.store.AckQueue(canonical, payload.AckedIDs, now); err != nil {

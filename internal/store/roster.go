@@ -42,6 +42,20 @@ type Member struct {
 	// signal was never recorded (or predates schema v8).
 	LastAnnounceAt  *time.Time
 	LastHeartbeatAt *time.Time
+	// ProfileIntro / ProfilePlatform are the member's
+	// self-declared profile card (schema v16), replaced only by
+	// a heartbeat carrying a profile; empty means no card.
+	// Display data only, never an authorization input.
+	ProfileIntro    string
+	ProfilePlatform string
+	// ActivityState / ActivityTaskID / ActivityAt are the live
+	// state from the member's last heartbeat that declared one
+	// (idle, or working on ActivityTaskID). The state expires
+	// with the heartbeat: readers must treat it as unknown once
+	// the heartbeat is stale, and a finished task clears it.
+	ActivityState  string
+	ActivityTaskID string
+	ActivityAt     *time.Time
 }
 
 // PublicIdentity returns the member's public identity carrying the
@@ -60,11 +74,13 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var confirmed, revoked int
 	var capabilities string
 	var joined, updated int64
-	var lastSeen, lastAnnounce, lastHeartbeat sql.NullInt64
+	var lastSeen, lastAnnounce, lastHeartbeat, activityAt sql.NullInt64
 	err := row.Scan(&m.Name, &m.IdentityRole, &m.DefaultRole, &m.CurrentRole,
 		&m.SigningPublicKey, &m.EncryptionPublicKey, &m.Fingerprint,
 		&confirmed, &revoked, &m.SkillVersion, &capabilities,
-		&joined, &updated, &lastSeen, &lastAnnounce, &lastHeartbeat)
+		&joined, &updated, &lastSeen, &lastAnnounce, &lastHeartbeat,
+		&m.ProfileIntro, &m.ProfilePlatform,
+		&m.ActivityState, &m.ActivityTaskID, &activityAt)
 	if err != nil {
 		return Member{}, err
 	}
@@ -78,13 +94,15 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	m.LastSeenAt = nullNanos(lastSeen)
 	m.LastAnnounceAt = nullNanos(lastAnnounce)
 	m.LastHeartbeatAt = nullNanos(lastHeartbeat)
+	m.ActivityAt = nullNanos(activityAt)
 	return m, nil
 }
 
 const memberColumns = `name, identity_role, default_role, current_role,
 	signing_public_key, encryption_public_key, fingerprint,
 	confirmed, revoked, skill_version, capabilities,
-	joined_at, updated_at, last_seen_at, last_announce_at, last_heartbeat_at`
+	joined_at, updated_at, last_seen_at, last_announce_at, last_heartbeat_at,
+	profile_intro, profile_platform, activity_state, activity_task_id, activity_at`
 
 func getMemberTx(tx *sql.Tx, name string) (Member, bool, error) {
 	member, err := scanMember(tx.QueryRow(
@@ -208,7 +226,7 @@ func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string,
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO members (`+memberColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL, NULL)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL, NULL, '', '', '', '', NULL)`,
 			pub.Member, pub.Role, pub.Role, pub.Role,
 			pub.SigningPublicKey, pub.EncryptionPublicKey, fingerprint,
 			skillVersion, string(capsJSON), nanos(now), nanos(now), nanos(now)); err != nil {
@@ -357,6 +375,87 @@ func (s *Store) TouchAnnounce(member, skillVersion string, capabilities []string
 // stamp (heartbeat received).
 func (s *Store) TouchHeartbeat(member, skillVersion string, now time.Time) error {
 	return s.touchMember(member, skillVersion, nil, "last_heartbeat_at", now)
+}
+
+// TouchHeartbeatState is TouchHeartbeat plus the optional profile
+// card and live activity a heartbeat declared (schema v16). A nil
+// profile keeps the stored card (a pre-1.26 member, or one that
+// did not restate it); a non-nil profile replaces it, and an
+// empty profile clears it. A nil activity keeps the last declared
+// state, which still expires with the heartbeat at read time; a
+// non-nil activity replaces it and stamps activity_at. A profile
+// change is audited by platform and intro length only: the intro
+// text itself is display data the board already shows, and the
+// audit log never becomes a second copy of member free text.
+func (s *Store) TouchHeartbeatState(member, skillVersion string, profile *protocol.MemberProfile, activity *protocol.MemberActivity, now time.Time) error {
+	if profile != nil {
+		if err := profile.Validate(); err != nil {
+			return err
+		}
+	}
+	if activity != nil {
+		if err := activity.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := s.TouchHeartbeat(member, skillVersion, now); err != nil {
+		return err
+	}
+	if profile == nil && activity == nil {
+		return nil
+	}
+	return s.withTx(func(tx *sql.Tx) error {
+		existing, ok, err := getMemberTx(tx, member)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", protocol.ErrUnknownMember, member)
+		}
+		intro, platform := existing.ProfileIntro, existing.ProfilePlatform
+		if profile != nil {
+			intro, platform = profile.Intro, profile.Platform
+			if intro != existing.ProfileIntro || platform != existing.ProfilePlatform {
+				if _, err := appendAuditTx(tx, "maestro", "member.profile_changed", member,
+					map[string]any{"platform": platform,
+						"intro_runes": len([]rune(intro))}, now); err != nil {
+					return err
+				}
+			}
+		}
+		state, taskID := existing.ActivityState, existing.ActivityTaskID
+		var activityAt any
+		if existing.ActivityAt != nil {
+			activityAt = nanos(*existing.ActivityAt)
+		}
+		if activity != nil {
+			// Raw training layer (owner order 2026-12-21): every
+			// live-state transition is an append-only audit event
+			// with its time, member, and task, so working/idle
+			// intervals can be derived later. A heartbeat that
+			// restates the same state is not a transition and
+			// writes nothing.
+			if activity.State != existing.ActivityState ||
+				activity.TaskID != existing.ActivityTaskID {
+				if _, err := appendAuditTx(tx, "maestro", "member.activity_changed", member,
+					map[string]any{
+						"from": existing.ActivityState, "to": activity.State,
+						"from_task_id": existing.ActivityTaskID,
+						"task_id":      activity.TaskID,
+					}, now); err != nil {
+					return err
+				}
+			}
+			state, taskID = activity.State, activity.TaskID
+			activityAt = nanos(now)
+		}
+		_, err = tx.Exec(
+			`UPDATE members SET profile_intro = ?, profile_platform = ?,
+				activity_state = ?, activity_task_id = ?, activity_at = ?
+			 WHERE name = ?`,
+			intro, platform, state, taskID, activityAt, member)
+		return err
+	})
 }
 
 func (s *Store) touchMember(member, skillVersion string, capabilities []string, stampColumn string, now time.Time) error {

@@ -37,7 +37,7 @@ func TestPresenceAndChatOpenCLI(t *testing.T) {
 	out := c.mustRun("presence", "--db", c.db)
 	for _, want := range []string{
 		"presence thresholds:", "present = seen within 15m0s",
-		"worker-a presence=present role=worker confirmed",
+		"worker-a presence=present activity=unknown role=worker confirmed",
 		"last_heartbeat=", "last_announce=never", "running_tasks=none",
 	} {
 		if !strings.Contains(out, want) {
