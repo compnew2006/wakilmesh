@@ -197,6 +197,7 @@ func (s *Store) EligibleReviewers(taskID string) ([]string, error) {
 	defer s.mu.Unlock()
 	var names []string
 	err := s.withTxLocked(func(tx *sql.Tx) error {
+		names = nil // busy retry reruns fn after rollback
 		t, found, err := getTaskTx(tx, taskID)
 		if err != nil {
 			return err
@@ -270,6 +271,7 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 	}
 	var detail ReviewDetail
 	err := s.withTxAudited(func(tx *sql.Tx) error {
+		detail = ReviewDetail{} // busy retry reruns fn
 		t, found, err := getTaskTx(tx, taskID)
 		if err != nil {
 			return err
@@ -433,6 +435,7 @@ func (s *Store) ReviewRounds(taskID string) ([]ReviewDetail, error) {
 	defer s.mu.Unlock()
 	var details []ReviewDetail
 	err := s.withTxLocked(func(tx *sql.Tx) error {
+		details = nil // busy retry reruns fn after rollback
 		rows, err := tx.Query(
 			`SELECT `+reviewRoundColumns+` FROM review_rounds
 			 WHERE task_id = ? ORDER BY round`, taskID)

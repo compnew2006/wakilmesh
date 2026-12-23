@@ -1413,6 +1413,7 @@ func (s *Store) RaiseAlert(kind, member, detail string, now time.Time, renotify 
 	var alert Alert
 	raised := false
 	err := s.withTx(func(tx *sql.Tx) error {
+		alert, raised = Alert{}, false // busy retry reruns fn
 		var id, created int64
 		var existingDetail string
 		query := `SELECT id, detail, created_at FROM alerts
