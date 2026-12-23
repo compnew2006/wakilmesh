@@ -1,6 +1,29 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-21)
+## Current status (English summary, 2026-12-23)
+
+- **Maestro serve reliability (owner order 2026-12-23):** root
+  cause of the repeated member-silence incidents was not the
+  serve loop — `Run` logs and retries every transient error
+  and only exits on context cancel, and serve.log shows no
+  error/panic before any stop. The process was killed by its
+  environment (container/VM restarts: 5 stops 2026-12-21, down
+  ~30h 2026-12-22/23) and nothing restarted it: serve ran
+  under plain nohup with no supervision. Fixes: single-
+  instance flock for `maestro serve` (`<db>.serve.lock`,
+  second serve refuses; log showed duplicate starts seconds
+  apart fighting over the writer lock), `busy_timeout` 5s→30s
+  plus bounded SQLITE_BUSY retry (30s budget) around store
+  transactions/migrate/pragmas (41 "database is locked" in
+  serve.log from serve + 5s wake hook + CLI sharing one DB),
+  guest-systemd unit `deploy/wakilmesh-maestro.service`
+  (Restart=always, WantedBy=default.target, canonical mirror
+  `~/.muse-bridge/wakilmesh-maestro.service`), and a health
+  hook (`deploy/wakilmesh-maestro-health.sh`) that reinstalls
+  the unit after VM replacement (/etc is ephemeral) and
+  restarts serve, waking an agent only if recovery fails.
+
+## Previous status (English summary, 2026-12-21)
 
 - **Member profile card + live activity (ADR-0019, skill
   wakilmesh/1.26.0, owner order 2026-12-21 01:46 Cairo):**

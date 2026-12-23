@@ -566,6 +566,7 @@ func (s *Store) ApplyEvidenceRetention(actor string, now time.Time) (EvidenceRet
 	}
 	var result EvidenceRetentionResult
 	err := s.withTx(func(tx *sql.Tx) error {
+		result = EvidenceRetentionResult{} // busy retry reruns fn
 		policy, ownerSet, err := evidencePolicyTx(tx)
 		if err != nil {
 			return err

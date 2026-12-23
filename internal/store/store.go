@@ -110,21 +110,29 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: path}
 	for _, pragma := range []string{
+		// busy_timeout first: journal_mode=WAL itself waits
+		// out a foreign writer instead of failing open.
+		`PRAGMA busy_timeout=5000`,
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=FULL`,
-		`PRAGMA busy_timeout=5000`,
 		`PRAGMA foreign_keys=ON`,
 		// Deleted evidence content is overwritten in place, not
 		// left readable in freelist pages (ADR-0013). Backups,
 		// snapshots, and storage media remain outside this.
 		`PRAGMA secure_delete=ON`,
 	} {
-		if _, err := db.Exec(pragma); err != nil {
+		// journal_mode=WAL can itself hit SQLITE_BUSY when
+		// another process holds the writer lock at open time.
+		err := retryBusy(busyBudget, func() error {
+			_, err := db.Exec(pragma)
+			return err
+		})
+		if err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store: %s: %w", pragma, err)
 		}
 	}
-	if err := s.migrate(); err != nil {
+	if err := retryBusy(busyBudget, s.migrate); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -906,15 +914,21 @@ func (s *Store) withTx(fn func(tx *sql.Tx) error) error {
 }
 
 func (s *Store) withTxLocked(fn func(tx *sql.Tx) error) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
+	return retryBusy(busyBudget, func() error {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if err := fn(tx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return nil
+	})
 }
 
 // rejection carries an error whose audit entry must still commit:
@@ -931,22 +945,31 @@ func (r *rejection) Unwrap() error { return r.err }
 func (s *Store) withTxAudited(fn func(tx *sql.Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		var rej *rejection
-		if errors.As(err, &rej) {
-			if commitErr := tx.Commit(); commitErr != nil {
-				return commitErr
-			}
-			return rej.err
+	return retryBusy(busyBudget, func() error {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
 		}
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
+		if err := fn(tx); err != nil {
+			var rej *rejection
+			if errors.As(err, &rej) {
+				if commitErr := tx.Commit(); commitErr != nil {
+					_ = tx.Rollback()
+					return commitErr
+				}
+				// Audit committed: never retry past this
+				// point, even if rej wraps a busy error.
+				return &committedError{rej.err}
+			}
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return nil
+	})
 }
 
 func requireNow(now time.Time) error {
@@ -1390,6 +1413,7 @@ func (s *Store) RaiseAlert(kind, member, detail string, now time.Time, renotify 
 	var alert Alert
 	raised := false
 	err := s.withTx(func(tx *sql.Tx) error {
+		alert, raised = Alert{}, false // busy retry reruns fn
 		var id, created int64
 		var existingDetail string
 		query := `SELECT id, detail, created_at FROM alerts

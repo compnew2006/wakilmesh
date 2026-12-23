@@ -41,6 +41,7 @@ func (s *Store) ClaimWakeItems(now time.Time, renotify time.Duration) ([]WakeIte
 	}
 	var items []WakeItem
 	err := s.withTx(func(tx *sql.Tx) error {
+		items = nil // busy retry reruns fn after rollback
 		// Prune stale claims so the table cannot grow forever.
 		if _, err := tx.Exec(`DELETE FROM wake_claims WHERE claimed_at < ?`,
 			nanos(now.Add(-7*24*time.Hour))); err != nil {
