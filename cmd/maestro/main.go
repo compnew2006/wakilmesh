@@ -1022,6 +1022,15 @@ func (c *cliEnv) cmdServe(args []string) error {
 	if *backupDir != "" {
 		cfg.BackupInterval = *backupInterval
 	}
+	// Single-instance guard: a second serve on the same DB
+	// double-polls and fights over the writer lock. Refuse
+	// before opening the store so the running serve is
+	// undisturbed; the kernel frees the lock if we die.
+	lock, err := maestro.AcquireServeLock(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, cfg)
 	if err != nil {
 		return err
