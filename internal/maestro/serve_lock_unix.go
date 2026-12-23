@@ -3,8 +3,11 @@
 package maestro
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -23,6 +26,14 @@ func AcquireServeLock(dbPath string) (*ServeLock, error) {
 	if dbPath == ":memory:" {
 		return &ServeLock{}, nil
 	}
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, errors.New("maestro: --db is required")
+	}
+	// Fresh installs: store.Open creates the directory, but
+	// the lock is taken before it — create it here too.
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, fmt.Errorf("maestro: serve lock directory: %w", err)
+	}
 	path := dbPath + ".serve.lock"
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -30,7 +41,10 @@ func AcquireServeLock(dbPath string) (*ServeLock, error) {
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
-		return nil, fmt.Errorf("maestro: another serve process already holds %s; refusing to start a second one", path)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("maestro: another serve process already holds %s; refusing to start a second one", path)
+		}
+		return nil, fmt.Errorf("maestro: serve lock %s: %w", path, err)
 	}
 	// Record the holder for operators; best effort.
 	_ = file.Truncate(0)

@@ -836,6 +836,7 @@ func (s *Store) AckQueue(member string, envelopeIDs []string, now time.Time) (in
 	}
 	acked := 0
 	err := s.withTx(func(tx *sql.Tx) error {
+		acked = 0 // busy retry reruns fn after rollback
 		var newlyAcked []string
 		for _, id := range envelopeIDs {
 			res, err := tx.Exec(

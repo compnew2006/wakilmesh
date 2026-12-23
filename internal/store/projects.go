@@ -808,6 +808,7 @@ func (s *Store) ReconcileProject(projectID, actor string, now time.Time) (Reconc
 	}
 	var result ReconcileResult
 	err := s.withTxAudited(func(tx *sql.Tx) error {
+		result = ReconcileResult{} // busy retry reruns fn
 		detail, err := loadProjectTx(tx, projectID)
 		if err != nil {
 			return &rejection{err}

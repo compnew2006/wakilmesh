@@ -110,9 +110,11 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: path}
 	for _, pragma := range []string{
+		// busy_timeout first: journal_mode=WAL itself waits
+		// out a foreign writer instead of failing open.
+		`PRAGMA busy_timeout=5000`,
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=FULL`,
-		`PRAGMA busy_timeout=30000`,
 		`PRAGMA foreign_keys=ON`,
 		// Deleted evidence content is overwritten in place, not
 		// left readable in freelist pages (ADR-0013). Backups,
@@ -955,7 +957,9 @@ func (s *Store) withTxAudited(fn func(tx *sql.Tx) error) error {
 					_ = tx.Rollback()
 					return commitErr
 				}
-				return rej.err
+				// Audit committed: never retry past this
+				// point, even if rej wraps a busy error.
+				return &committedError{rej.err}
 			}
 			_ = tx.Rollback()
 			return err
