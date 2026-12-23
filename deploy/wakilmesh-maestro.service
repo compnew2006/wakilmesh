@@ -28,6 +28,9 @@ Type=simple
 User=root
 WorkingDirectory=/home/hatch/workspace/muse-maestro-bridge
 Environment=HOME=/home/hatch
+# Egress proxy: without it mailbox polls fail TLS handshake
+# under systemd (shell/nohup inherited it from the session).
+EnvironmentFile=/etc/environment
 ExecStart=/home/hatch/.muse-bridge/serve.sh
 Restart=always
 RestartSec=5
