@@ -41,7 +41,7 @@ func TestStaleSkillBlockedFromSensitiveWorkAndReview(t *testing.T) {
 		!strings.Contains(err.Error(), "stale skill") {
 		t.Fatalf("stale reviewer seat err=%v", err)
 	}
-	eligible, err := st.EligibleReviewers("sens-review")
+	eligible, err := st.EligibleReviewers("sens-review", t0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -513,6 +513,20 @@ bounds and the bar for "done" are never negotiated after the fact:
   quorum, round state). It exists for a missing quorum, never as a
   shortcut around an available one — never ask for it to skip review
   that could sit.
+- Ordinary review fallback (owner decision 2026-12-25, ADR-0020): a
+  task explicitly marked ordinary work (`maestro task-ordinary-fallback
+  --task <id> --enable --reason <recorded reason>`, or `--ordinary-fallback`
+  at assign; sensitivity `normal` only — customer transcription/analysis,
+  never code review, never guessed from a title) may be reviewed by a
+  present (seen within 15 minutes), unoccupied worker once its result has
+  waited 2 hours in `awaiting_review`. Qualified reviewers stay eligible
+  immediately and are always selected first; the executor and past
+  assignees never review their own work; one fallback seat at a time.
+  Unmarked, large, and sensitive tasks keep the reviewer-only rule however
+  long they wait, and raising sensitivity ends fallback eligibility at
+  once. A fallback closure is recorded and alerted as "closed without a
+  qualified reviewer (ordinary fallback)" — never present it as a
+  qualified review.
 - The first result accepted by review wins finally; no direct acceptance
   without a full-quorum round, except the owner exception close above. The accepted output reaches the owner in
   the maestro's summary (a `task_accepted` alert: the winning result, the

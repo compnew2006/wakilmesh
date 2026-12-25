@@ -83,6 +83,9 @@ const usage = `usage: maestro <command> [flags]
                 pending result (accept|reject + recorded reason; refused
                 when a reviewer quorum is structurally available)
   review-replace-seat  swap an unrecorded reviewer seat (reason recorded)
+  task-ordinary-fallback  mark/unmark ordinary work for fallback review
+                (--task --enable|--disable --reason; normal only, after
+                2h awaiting review a present unoccupied worker may review)
   task-raise-sensitivity  raise a task to sensitive (any member may raise; parks at owner gate)
   task-lower-sensitivity  owner lowers sensitivity (listed actions cannot be lowered away)
   owner-approvals  list owner approval requests (default: pending)
@@ -166,7 +169,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"task-show": c.cmdTaskShow, "task-reassign": c.cmdTaskReassign,
 		"task-resume": c.cmdTaskResume, "task-resolve": c.cmdTaskResolve,
 		"task-cancel": c.cmdTaskCancel, "review-open": c.cmdReviewOpen,
-		"review-decide": c.cmdReviewDecide, "review-owner-close": c.cmdReviewOwnerClose, "review-replace-seat": c.cmdReviewReplaceSeat, "task-raise-sensitivity": c.cmdTaskRaiseSensitivity,
+		"review-decide": c.cmdReviewDecide, "review-owner-close": c.cmdReviewOwnerClose, "review-replace-seat": c.cmdReviewReplaceSeat, "task-ordinary-fallback": c.cmdTaskOrdinaryFallback, "task-raise-sensitivity": c.cmdTaskRaiseSensitivity,
 		"task-dispatch": c.cmdTaskDispatch, "task-check-stuck": c.cmdTaskCheckStuck,
 		"task-effects":           c.cmdTaskEffects,
 		"effects-freeze":         c.cmdEffectsFreeze(true),

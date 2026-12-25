@@ -26,6 +26,31 @@ import (
 // verdicts are not accepted on record, even after a role change.
 const MaxRepairRounds = 2
 
+// Ordinary review fallback (owner decision 2026-12-25), narrow
+// by design: a task explicitly marked ordinary_fallback (see
+// Task.OrdinaryFallback) at sensitivity normal whose result has
+// waited OrdinaryFallbackWait in awaiting_review may be reviewed
+// by a present, unoccupied worker when no qualified reviewer is
+// available. Code review and every unmarked, large, or sensitive
+// task keep the reviewer-only rule unchanged, however long they
+// wait. Qualified reviewers stay eligible immediately and are
+// always listed (hence auto-selected) before fallback workers.
+const (
+	OrdinaryFallbackWait = 2 * time.Hour
+	// OrdinaryFallbackSeenWithin is the presence "present"
+	// window (maestro presence.go: seen within
+	// Config.TaskAvailableSeenWithin, default 15m). The store
+	// has no service config, so the fallback rule pins the
+	// documented default; a member unseen past it is not
+	// present enough to take a fallback seat.
+	OrdinaryFallbackSeenWithin = 15 * time.Minute
+	// OrdinaryFallbackClosureNote is the exact record wording
+	// for a round closed on a fallback seat: review detail,
+	// audit detail, and the closure alert all carry it, so a
+	// fallback closure never reads as a qualified review.
+	OrdinaryFallbackClosureNote = "closed without a qualified reviewer (ordinary fallback)"
+)
+
 // Review round states.
 const (
 	ReviewOpen           = "open"
@@ -62,12 +87,37 @@ type ReviewAssignment struct {
 	Verdict           task.Verdict
 	VerdictEnvelopeID string
 	VerdictAt         *time.Time
+	// OrdinaryFallback marks a seat taken by a non-reviewer
+	// under the ordinary fallback rule (owner decision
+	// 2026-12-25), recorded at seating so the closure record
+	// can say the round closed without a qualified reviewer.
+	OrdinaryFallback bool
 }
 
 // ReviewDetail is a round with its seats.
 type ReviewDetail struct {
 	Round       ReviewRound
 	Assignments []ReviewAssignment
+}
+
+// HasOrdinaryFallbackSeat reports whether any seat in the round
+// was taken under the ordinary fallback rule.
+func (d ReviewDetail) HasOrdinaryFallbackSeat() bool {
+	for _, seat := range d.Assignments {
+		if seat.OrdinaryFallback {
+			return true
+		}
+	}
+	return false
+}
+
+// OrdinaryFallbackNote is the closure wording for a round with
+// a fallback seat, "" for a qualified round.
+func (d ReviewDetail) OrdinaryFallbackNote() string {
+	if d.HasOrdinaryFallbackSeat() {
+		return OrdinaryFallbackClosureNote
+	}
+	return ""
 }
 
 const reviewRoundColumns = `id, task_id, round, result_envelope_id, executor,
@@ -90,7 +140,8 @@ func scanReviewRound(row interface{ Scan(...any) error }) (ReviewRound, error) {
 
 func assignmentsTx(tx *sql.Tx, roundID int64) ([]ReviewAssignment, error) {
 	rows, err := tx.Query(
-		`SELECT round_id, reviewer, requested_at, verdict, verdict_envelope_id, verdict_at
+		`SELECT round_id, reviewer, requested_at, verdict, verdict_envelope_id, verdict_at,
+			ordinary_fallback
 		 FROM review_assignments WHERE round_id = ? ORDER BY reviewer`, roundID)
 	if err != nil {
 		return nil, err
@@ -101,12 +152,14 @@ func assignmentsTx(tx *sql.Tx, roundID int64) ([]ReviewAssignment, error) {
 		var a ReviewAssignment
 		var requested int64
 		var verdictAt sql.NullInt64
+		var ordinaryFallback int
 		if err := rows.Scan(&a.RoundID, &a.Reviewer, &requested, &a.Verdict,
-			&a.VerdictEnvelopeID, &verdictAt); err != nil {
+			&a.VerdictEnvelopeID, &verdictAt, &ordinaryFallback); err != nil {
 			return nil, err
 		}
 		a.RequestedAt = fromNanos(requested)
 		a.VerdictAt = nullNanos(verdictAt)
+		a.OrdinaryFallback = ordinaryFallback != 0
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -125,40 +178,165 @@ func latestRoundTx(tx *sql.Tx, taskID string) (ReviewRound, bool, error) {
 	return r, true, nil
 }
 
-// eligibleReviewerTx checks one seat: on the roster, unrevoked,
-// current role reviewer, fingerprint-confirmed for sensitive work,
-// and never the executor or a past assignee — a role change after
-// executing grants no right to review that work.
-func eligibleReviewerTx(tx *sql.Tx, t Task, name string) error {
+// eligibleReviewerTx checks one seat and reports whether the
+// seat would be an ordinary-fallback seat. Qualified path: on
+// the roster, unrevoked, current role reviewer,
+// fingerprint-confirmed for sensitive work, eligible
+// immediately. Fallback path (owner decision 2026-12-25): a
+// worker — never the maestro — is eligible only when every
+// narrow condition holds: the task is explicitly marked
+// ordinary_fallback, sensitivity is normal, the result has
+// waited OrdinaryFallbackWait in awaiting_review (from
+// AwaitingReviewSince, or UpdatedAt as the documented stand-in
+// on pre-v18 rows), the member was seen within the presence
+// present window, and the member carries no load — no occupying
+// task (occupyingTaskForTx, the load condition) and no other
+// unrecorded review seat. Either path: never the executor or a
+// past assignee — a role change after executing grants no right
+// to review that work.
+func eligibleReviewerTx(tx *sql.Tx, t Task, name string, now time.Time) (bool, error) {
 	if name == t.Assignee || containsName(t.PastAssignees, name) {
-		return fmt.Errorf("store: %q executed task %s and cannot review it (no self-review)", name, t.ID)
+		return false, fmt.Errorf("store: %q executed task %s and cannot review it (no self-review)", name, t.ID)
 	}
 	member, ok, err := getMemberTx(tx, name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok {
-		return fmt.Errorf("%w: %s", protocol.ErrUnknownMember, name)
+		return false, fmt.Errorf("%w: %s", protocol.ErrUnknownMember, name)
 	}
 	if member.Revoked {
-		return fmt.Errorf("%w: %s", protocol.ErrRevokedMember, name)
+		return false, fmt.Errorf("%w: %s", protocol.ErrRevokedMember, name)
 	}
-	if member.CurrentRole != protocol.RoleReviewer {
-		return fmt.Errorf("store: %q current role is %q, not reviewer", name, member.CurrentRole)
-	}
-	if t.Sensitivity == task.SensitivitySensitive && !member.Confirmed {
-		return fmt.Errorf("store: sensitive review cannot go to unconfirmed member %q", name)
-	}
-	if t.Sensitivity == task.SensitivitySensitive && !protocol.SkillAllowsSensitive(member.SkillVersion) {
-		return fmt.Errorf("%w: reviewer %q announced %q, sensitive review needs %s",
-			ErrStaleSkill, name, member.SkillVersion, protocol.MinSensitiveSkillVersion)
+	fallback := false
+	switch member.CurrentRole {
+	case protocol.RoleReviewer:
+		if t.Sensitivity == task.SensitivitySensitive && !member.Confirmed {
+			return false, fmt.Errorf("store: sensitive review cannot go to unconfirmed member %q", name)
+		}
+		if t.Sensitivity == task.SensitivitySensitive && !protocol.SkillAllowsSensitive(member.SkillVersion) {
+			return false, fmt.Errorf("%w: reviewer %q announced %q, sensitive review needs %s",
+				ErrStaleSkill, name, member.SkillVersion, protocol.MinSensitiveSkillVersion)
+		}
+	case protocol.RoleWorker:
+		if err := ordinaryFallbackEligible(t, member, now); err != nil {
+			return false, err
+		}
+		fallback = true
+	default:
+		return false, fmt.Errorf("store: %q current role is %q, not reviewer", name, member.CurrentRole)
 	}
 	if busyID, busy, err := occupyingTaskForTx(tx, name, t.ID); err != nil {
-		return err
+		return false, err
 	} else if busy {
-		return fmt.Errorf("store: reviewer %q is occupied by task %s", name, busyID)
+		return false, fmt.Errorf("store: reviewer %q is occupied by task %s", name, busyID)
+	}
+	if fallback {
+		// Low load also means one fallback seat at a time: an
+		// unrecorded seat on another task's open round is work
+		// in hand, exactly like an occupying task.
+		var seatTask string
+		err := tx.QueryRow(
+			`SELECT r.task_id FROM review_assignments a
+			 JOIN review_rounds r ON r.id = a.round_id
+			 WHERE a.reviewer = ? AND a.verdict = ''
+			   AND r.state IN (?, ?) AND r.task_id != ?
+			 LIMIT 1`,
+			name, ReviewOpen, ReviewTieBreak, t.ID).Scan(&seatTask)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		if err == nil {
+			return false, fmt.Errorf(
+				"store: ordinary fallback reviewer %q already holds an unrecorded review seat on task %s",
+				name, seatTask)
+		}
+	}
+	return fallback, nil
+}
+
+// ordinaryFallbackEligible checks the task/member conditions of
+// the fallback rule (load is checked by the caller, shared with
+// the qualified path). Every refusal names the failed condition
+// so a declined seat is explainable from the error alone.
+func ordinaryFallbackEligible(t Task, member Member, now time.Time) error {
+	if !t.OrdinaryFallback {
+		return fmt.Errorf(
+			"store: %q current role is %q, not reviewer, and task %s is not marked ordinary_fallback",
+			member.Name, member.CurrentRole, t.ID)
+	}
+	if t.Sensitivity != task.SensitivityNormal {
+		return fmt.Errorf(
+			"store: ordinary fallback review is only for sensitivity normal, task %s is %s",
+			t.ID, t.Sensitivity)
+	}
+	if t.State != TaskAwaitingReview {
+		return fmt.Errorf(
+			"store: ordinary fallback review needs task %s awaiting_review, it is %s",
+			t.ID, t.State)
+	}
+	since := t.UpdatedAt // pre-v18 stand-in, documented on the field
+	if t.AwaitingReviewSince != nil {
+		since = *t.AwaitingReviewSince
+	}
+	if eligibleAt := since.Add(OrdinaryFallbackWait); now.Before(eligibleAt) {
+		return fmt.Errorf(
+			"store: ordinary fallback review of task %s opens at %s (%s in awaiting_review), not yet",
+			t.ID, eligibleAt.UTC().Format(time.RFC3339), OrdinaryFallbackWait)
+	}
+	if member.LastSeenAt == nil || now.Sub(*member.LastSeenAt) > OrdinaryFallbackSeenWithin {
+		return fmt.Errorf(
+			"store: ordinary fallback reviewer %q is not present (last seen outside %s)",
+			member.Name, OrdinaryFallbackSeenWithin)
 	}
 	return nil
+}
+
+// SetOrdinaryFallback marks or unmarks one task as ordinary work
+// for the fallback review rule, audited with actor and reason.
+// Marking is refused for non-normal sensitivity and for closed
+// tasks: the mark is an explicit classification, never a
+// title guess, and unmarking is always allowed on live work so
+// a mistaken mark can be withdrawn before it is used.
+func (s *Store) SetOrdinaryFallback(taskID string, enabled bool, actor, reason string, now time.Time) (Task, error) {
+	if err := requireNow(now); err != nil {
+		return Task{}, err
+	}
+	if strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" || len(reason) > 512 {
+		return Task{}, fmt.Errorf("store: ordinary fallback mark requires actor and a reason of at most 512 bytes")
+	}
+	var updated Task
+	err := s.withTxAudited(func(tx *sql.Tx) error {
+		t, found, err := getTaskTx(tx, taskID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return &rejection{fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)}
+		}
+		updated = t
+		switch t.State {
+		case TaskAccepted, TaskRejected, TaskCancelled, TaskOutcomeResolved:
+			return &rejection{fmt.Errorf("%w: task %s is %s, classification is closed",
+				ErrTaskTransition, taskID, t.State)}
+		}
+		if enabled && t.Sensitivity != task.SensitivityNormal {
+			return &rejection{fmt.Errorf(
+				"store: ordinary_fallback is only for sensitivity normal work, task %s is %s",
+				taskID, t.Sensitivity)}
+		}
+		was := t.OrdinaryFallback
+		t.OrdinaryFallback = enabled
+		if err := updateTaskTx(tx, t, now); err != nil {
+			return err
+		}
+		updated = t
+		_, err = appendAuditTx(tx, actor, "task.ordinary_fallback", taskID,
+			map[string]any{"enabled": enabled, "was": was, "reason": reason,
+				"sensitivity": string(t.Sensitivity), "state": string(t.State)}, now)
+		return err
+	})
+	return updated, err
 }
 
 // confirmedReviewerTx reports whether the named seat holder's
@@ -173,12 +351,18 @@ func confirmedReviewerTx(tx *sql.Tx, name string) (bool, error) {
 	return ok && member.Confirmed && protocol.SkillAllowsSensitive(member.SkillVersion), nil
 }
 
-// unconfirmedSeatsTx names the seats whose holder is not
-// fingerprint-confirmed — ineligible the moment a round turns
-// sensitive, however eligible they were when seated.
-func unconfirmedSeatsTx(tx *sql.Tx, assignments []ReviewAssignment) ([]string, error) {
+// sensitiveIneligibleSeatsTx names the seats ineligible the
+// moment a round turns sensitive, however eligible they were
+// when seated: holders who are not fingerprint-confirmed, and
+// ordinary-fallback seats (a fallback seat is only ever
+// eligible for marked normal work, confirmed or not).
+func sensitiveIneligibleSeatsTx(tx *sql.Tx, assignments []ReviewAssignment) ([]string, error) {
 	var names []string
 	for _, a := range assignments {
+		if a.OrdinaryFallback {
+			names = append(names, a.Reviewer)
+			continue
+		}
 		confirmed, err := confirmedReviewerTx(tx, a.Reviewer)
 		if err != nil {
 			return nil, err
@@ -191,8 +375,15 @@ func unconfirmedSeatsTx(tx *sql.Tx, assignments []ReviewAssignment) ([]string, e
 }
 
 // EligibleReviewers lists who may take a seat for the task's
-// pending result right now, most recently seen first, then name.
-func (s *Store) EligibleReviewers(taskID string) ([]string, error) {
+// pending result at now: qualified reviewers first (eligible
+// immediately), then ordinary-fallback workers (only once the
+// marked normal task has waited OrdinaryFallbackWait), each
+// group most recently seen first, then name. Auto-selection
+// therefore never prefers a fallback seat over a qualified one.
+func (s *Store) EligibleReviewers(taskID string, now time.Time) ([]string, error) {
+	if err := requireNow(now); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var names []string
@@ -225,19 +416,24 @@ func (s *Store) EligibleReviewers(taskID string) ([]string, error) {
 		type candidate struct {
 			name     string
 			lastSeen time.Time
+			fallback bool
 		}
 		var eligible []candidate
 		for _, member := range members {
-			if err := eligibleReviewerTx(tx, t, member.Name); err != nil {
+			fallback, err := eligibleReviewerTx(tx, t, member.Name, now)
+			if err != nil {
 				continue
 			}
 			seen := member.JoinedAt
 			if member.LastSeenAt != nil {
 				seen = *member.LastSeenAt
 			}
-			eligible = append(eligible, candidate{member.Name, seen})
+			eligible = append(eligible, candidate{member.Name, seen, fallback})
 		}
 		sort.Slice(eligible, func(i, j int) bool {
+			if eligible[i].fallback != eligible[j].fallback {
+				return !eligible[i].fallback // qualified first
+			}
 			if !eligible[i].lastSeen.Equal(eligible[j].lastSeen) {
 				return eligible[i].lastSeen.After(eligible[j].lastSeen)
 			}
@@ -330,9 +526,9 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 					if err != nil {
 						return err
 					}
-					if !confirmed {
+					if !confirmed || a.OrdinaryFallback {
 						return &rejection{fmt.Errorf(
-							"store: task %s sensitive review seat %q is not fingerprint-confirmed; replace the seat before dispatch",
+							"store: task %s sensitive review seat %q is not an eligible qualified reviewer (unconfirmed or ordinary fallback); replace the seat before dispatch",
 							taskID, a.Reviewer)}
 					}
 				}
@@ -346,20 +542,22 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 						"store: task %s review quorum is %d, seat for %q would exceed it",
 						taskID, required, name)}
 				}
-				if err := eligibleReviewerTx(tx, t, name); err != nil {
+				fallback, err := eligibleReviewerTx(tx, t, name, now)
+				if err != nil {
 					return &rejection{err}
 				}
 				if _, err := tx.Exec(
-					`INSERT INTO review_assignments (round_id, reviewer, requested_at)
-					 VALUES (?, ?, ?)`, round.ID, name, nanos(now)); err != nil {
+					`INSERT INTO review_assignments (round_id, reviewer, requested_at, ordinary_fallback)
+					 VALUES (?, ?, ?, ?)`, round.ID, name, nanos(now), boolInt(fallback)); err != nil {
 					return err
 				}
 				seated[name] = true
 				assignments = append(assignments, ReviewAssignment{
-					RoundID: round.ID, Reviewer: name, RequestedAt: now.UTC()})
+					RoundID: round.ID, Reviewer: name, RequestedAt: now.UTC(),
+					OrdinaryFallback: fallback})
 				if _, err := appendAuditTx(tx, actor, "review.seat_added", taskID,
 					map[string]any{"round": round.Round, "reviewer": name,
-						"required": required}, now); err != nil {
+						"required": required, "ordinary_fallback": fallback}, now); err != nil {
 					return err
 				}
 			}
@@ -377,14 +575,17 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 				taskID, t.Sensitivity, required, len(reviewers))}
 		}
 		seen := map[string]bool{}
+		fallbackSeats := map[string]bool{}
 		for _, name := range reviewers {
 			if seen[name] {
 				return &rejection{fmt.Errorf("store: reviewer %q named twice for task %s", name, taskID)}
 			}
 			seen[name] = true
-			if err := eligibleReviewerTx(tx, t, name); err != nil {
+			fallback, err := eligibleReviewerTx(tx, t, name, now)
+			if err != nil {
 				return &rejection{err}
 			}
+			fallbackSeats[name] = fallback
 		}
 		nextRound := 1
 		if exists {
@@ -409,19 +610,26 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 			Sensitivity: t.Sensitivity, Required: required,
 			State: ReviewOpen, CreatedAt: now.UTC(),
 		}
+		var fallbackNames []string
 		for _, name := range reviewers {
 			if _, err := tx.Exec(
-				`INSERT INTO review_assignments (round_id, reviewer, requested_at)
-				 VALUES (?, ?, ?)`, roundID, name, nanos(now)); err != nil {
+				`INSERT INTO review_assignments (round_id, reviewer, requested_at, ordinary_fallback)
+				 VALUES (?, ?, ?, ?)`, roundID, name, nanos(now),
+				boolInt(fallbackSeats[name])); err != nil {
 				return err
 			}
+			if fallbackSeats[name] {
+				fallbackNames = append(fallbackNames, name)
+			}
 			detail.Assignments = append(detail.Assignments, ReviewAssignment{
-				RoundID: roundID, Reviewer: name, RequestedAt: now.UTC()})
+				RoundID: roundID, Reviewer: name, RequestedAt: now.UTC(),
+				OrdinaryFallback: fallbackSeats[name]})
 		}
 		_, err = appendAuditTx(tx, actor, "review.opened", taskID,
 			map[string]any{"round": nextRound, "result_envelope_id": t.ResultEnvelopeID,
 				"sensitivity": string(t.Sensitivity), "required": required,
-				"reviewers": strings.Join(reviewers, ",")}, now)
+				"reviewers":                   strings.Join(reviewers, ","),
+				"ordinary_fallback_reviewers": strings.Join(fallbackNames, ",")}, now)
 		return err
 	})
 	return detail, err
@@ -624,7 +832,7 @@ func (s *Store) RaiseSensitivityWithActions(taskID, actor, reason string, action
 			if err != nil {
 				return err
 			}
-			unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+			unconfirmed, err := sensitiveIneligibleSeatsTx(tx, assignments)
 			if err != nil {
 				return err
 			}
@@ -642,7 +850,7 @@ func (s *Store) RaiseSensitivityWithActions(taskID, actor, reason string, action
 				if _, err := appendAuditTx(tx, actor, "review.verdict_invalidated", taskID,
 					map[string]any{"round": round.Round, "reviewer": a.Reviewer,
 						"verdict": string(a.Verdict), "envelope_id": a.VerdictEnvelopeID,
-						"reason": "unconfirmed fingerprint after sensitivity raise"}, now); err != nil {
+						"reason": "seat ineligible under sensitive after sensitivity raise (unconfirmed fingerprint or ordinary fallback)"}, now); err != nil {
 					return err
 				}
 				reconciled = true
@@ -682,7 +890,7 @@ func (s *Store) RaiseSensitivityWithActions(taskID, actor, reason string, action
 				if _, err := appendAuditTx(tx, actor, "review.round_reopened", taskID,
 					map[string]any{"round": round.Round, "from_state": fromState,
 						"unconfirmed_seats": strings.Join(unconfirmed, ","),
-						"reason":            "unconfirmed fingerprint after sensitivity raise"}, now); err != nil {
+						"reason":            "seat ineligible under sensitive after sensitivity raise (unconfirmed fingerprint or ordinary fallback)"}, now); err != nil {
 					return err
 				}
 				detail["reopened"] = true
@@ -767,6 +975,15 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	if seat.Verdict != "" {
 		return decline("duplicate_verdict")
 	}
+	if seat.OrdinaryFallback &&
+		(t.Sensitivity != task.SensitivityNormal || !t.OrdinaryFallback) {
+		// The fallback basis is gone — sensitivity raised, or
+		// the ordinary mark withdrawn after seating. The
+		// verdict is refused on record and the seat stays
+		// replaceable; it never counts outside marked normal
+		// work.
+		return decline("ordinary_fallback_ineligible")
+	}
 	if t.Sensitivity == task.SensitivitySensitive ||
 		round.Sensitivity == task.SensitivitySensitive {
 		// Seated under a lower classification is not eligibility
@@ -796,7 +1013,8 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	if _, err := appendAuditTx(tx, env.From, "review.verdict", t.ID,
 		map[string]any{"envelope_id": env.ID, "round": round.Round,
 			"verdict": string(event.Verdict), "result_ref": event.ResultRef,
-			"finding_codes": findingCodes}, now); err != nil {
+			"finding_codes":     findingCodes,
+			"ordinary_fallback": seat.OrdinaryFallback}, now); err != nil {
 		return outcome, err
 	}
 	recorded := 0
@@ -813,7 +1031,7 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 		// never completes a sensitive quorum. The round stays
 		// open until a re-raise invalidates that verdict and the
 		// seat is replaced.
-		unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+		unconfirmed, err := sensitiveIneligibleSeatsTx(tx, assignments)
 		if err != nil {
 			return outcome, err
 		}
@@ -878,7 +1096,28 @@ func updateRoundTx(tx *sql.Tx, round ReviewRound, now time.Time, closed bool) er
 // decision at the cap raises it to the owner instead — unless the
 // owner themselves ordered it (ownerOverride), the one explicit
 // exception, recorded as such.
+// ordinaryFallbackAuditTx reports whether the round carries a
+// fallback seat, with the closure note wording when it does —
+// every closure audit entry carries both, so the record never
+// reads as a qualified review.
+func ordinaryFallbackAuditTx(tx *sql.Tx, roundID int64) (bool, string, error) {
+	assignments, err := assignmentsTx(tx, roundID)
+	if err != nil {
+		return false, "", err
+	}
+	for _, seat := range assignments {
+		if seat.OrdinaryFallback {
+			return true, OrdinaryFallbackClosureNote, nil
+		}
+	}
+	return false, "", nil
+}
+
 func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision task.Verdict, decidedBy string, now time.Time, ownerOverride bool) (string, error) {
+	fallback, fallbackNote, err := ordinaryFallbackAuditTx(tx, round.ID)
+	if err != nil {
+		return "", err
+	}
 	switch decision {
 	case task.VerdictAccept:
 		round.State = ReviewAccepted
@@ -897,11 +1136,13 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 		}
 		if _, err := appendAuditTx(tx, decidedBy, "review.accepted", t.ID,
 			map[string]any{"round": round.Round, "result_envelope_id": round.ResultEnvelopeID,
-				"repair_rounds": t.RepairRounds}, now); err != nil {
+				"repair_rounds": t.RepairRounds, "ordinary_fallback": fallback,
+				"note": fallbackNote}, now); err != nil {
 			return "", err
 		}
 		_, err := appendAuditTx(tx, decidedBy, "task.result_accepted", t.ID,
-			map[string]any{"envelope_id": round.ResultEnvelopeID, "assignee": t.Assignee}, now)
+			map[string]any{"envelope_id": round.ResultEnvelopeID, "assignee": t.Assignee,
+				"ordinary_fallback": fallback, "note": fallbackNote}, now)
 		return ReviewAccepted, err
 	case task.VerdictReject:
 		round.State = ReviewRejected
@@ -918,7 +1159,8 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 			return "", err
 		}
 		_, err := appendAuditTx(tx, decidedBy, "review.rejected", t.ID,
-			map[string]any{"round": round.Round, "result_envelope_id": round.ResultEnvelopeID}, now)
+			map[string]any{"round": round.Round, "result_envelope_id": round.ResultEnvelopeID,
+				"ordinary_fallback": fallback, "note": fallbackNote}, now)
 		return ReviewRejected, err
 	case task.VerdictRepair:
 		if t.RepairRounds >= MaxRepairRounds && !ownerOverride {
@@ -933,7 +1175,8 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 			_, err := appendAuditTx(tx, decidedBy, "review.escalated_owner", t.ID,
 				map[string]any{"round": round.Round,
 					"result_envelope_id": round.ResultEnvelopeID,
-					"repair_rounds":      t.RepairRounds}, now)
+					"repair_rounds":      t.RepairRounds,
+					"ordinary_fallback":  fallback, "note": fallbackNote}, now)
 			return ReviewEscalatedOwner, err
 		}
 		t.RepairRounds++
@@ -955,7 +1198,8 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 		}
 		_, err := appendAuditTx(tx, decidedBy, "review.repair", t.ID,
 			map[string]any{"round": round.Round, "repair_rounds": t.RepairRounds,
-				"owner_override": ownerOverride}, now)
+				"owner_override":    ownerOverride,
+				"ordinary_fallback": fallback, "note": fallbackNote}, now)
 		return ReviewRepair, err
 	}
 	return "", fmt.Errorf("store: unknown review decision %q", decision)
@@ -1022,7 +1266,7 @@ func (s *Store) DecideReview(taskID string, decision task.Verdict, actor, reason
 			if err != nil {
 				return err
 			}
-			unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+			unconfirmed, err := sensitiveIneligibleSeatsTx(tx, assignments)
 			if err != nil {
 				return err
 			}
@@ -1036,9 +1280,14 @@ func (s *Store) DecideReview(taskID string, decision task.Verdict, actor, reason
 		}
 		r.Decision = decision
 		r.DecidedBy = actor
+		fallback, fallbackNote, err := ordinaryFallbackAuditTx(tx, r.ID)
+		if err != nil {
+			return err
+		}
 		if _, err := appendAuditTx(tx, actor, "review.decided", taskID,
 			map[string]any{"round": r.Round, "decision": string(decision),
-				"reason": reason, "from_state": r.State}, now); err != nil {
+				"reason": reason, "from_state": r.State,
+				"ordinary_fallback": fallback, "note": fallbackNote}, now); err != nil {
 			return err
 		}
 		if _, err := applyReviewDecisionTx(tx, &t, &r, decision, actor, now, actor == "owner"); err != nil {
@@ -1100,21 +1349,24 @@ func (s *Store) ReplaceReviewer(taskID, old, new string, actor, reason string, n
 			return &rejection{fmt.Errorf("%w: seat %q already recorded a verdict on task %s",
 				ErrTaskTransition, old, taskID)}
 		}
-		if err := eligibleReviewerTx(tx, t, new); err != nil {
+		fallback, err := eligibleReviewerTx(tx, t, new, now)
+		if err != nil {
 			return &rejection{err}
 		}
 		// In-place seat swap: the assignment row is never deleted
 		// (append-only trigger); the audit entry below is the
-		// history of who held the seat before.
+		// history of who held the seat before. The fallback mark
+		// moves with the seat holder, never inherited.
 		if _, err := tx.Exec(
-			`UPDATE review_assignments SET reviewer = ?, requested_at = ?
+			`UPDATE review_assignments
+			 SET reviewer = ?, requested_at = ?, ordinary_fallback = ?
 			 WHERE round_id = ? AND reviewer = ?`,
-			new, nanos(now), round.ID, old); err != nil {
+			new, nanos(now), boolInt(fallback), round.ID, old); err != nil {
 			return err
 		}
 		if _, err := appendAuditTx(tx, actor, "review.seat_replaced", taskID,
 			map[string]any{"round": round.Round, "from": old, "to": new,
-				"reason": reason}, now); err != nil {
+				"reason": reason, "ordinary_fallback": fallback}, now); err != nil {
 			return err
 		}
 		assignments, err = assignmentsTx(tx, round.ID)
@@ -1138,6 +1390,10 @@ type OwnerExceptionCloseDetail struct {
 	Round             int    // 0 when no round existed for the pending result
 	RoundStateBefore  string // "none" or ReviewOpen
 	ResultEnvelopeID  string
+	// OrdinaryFallback reports the open round being closed
+	// carried a fallback seat, so the alert carries the
+	// closure note wording too.
+	OrdinaryFallback bool
 }
 
 // structurallyEligibleReviewersTx counts reviewers who could take
@@ -1278,6 +1534,9 @@ func (s *Store) OwnerExceptionClose(taskID string, decision task.Verdict, reason
 							"%w: task %s round %d already carries a recorded verdict from %q; the owner exception close never overrides a recorded verdict",
 							ErrTaskTransition, taskID, round.Round, a.Reviewer)}
 					}
+					if a.OrdinaryFallback {
+						detail.OrdinaryFallback = true
+					}
 				}
 				r := round
 				openRound = &r
@@ -1313,6 +1572,7 @@ func (s *Store) OwnerExceptionClose(taskID string, decision task.Verdict, reason
 				"round_state_before": detail.RoundStateBefore,
 				"sensitivity":        string(t.Sensitivity),
 				"executor":           t.Assignee,
+				"ordinary_fallback":  detail.OrdinaryFallback,
 			}, now); err != nil {
 			return err
 		}

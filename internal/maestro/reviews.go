@@ -28,9 +28,12 @@ import (
 // result and sends each seated reviewer their sealed request.
 // Reviewers empty means auto-select eligible reviewers (role
 // reviewer, confirmed for sensitive, never the executor or a past
-// assignee); insufficient eligible reviewers is a visible alert
-// and error, never a silent quorum drop. Re-dispatch is idempotent:
-// seated reviewers get no second copy.
+// assignee; qualified first, then — only for a task marked
+// ordinary_fallback at sensitivity normal that has waited the
+// fallback threshold — a present unoccupied worker, owner
+// decision 2026-12-25); insufficient eligible reviewers is a
+// visible alert and error, never a silent quorum drop.
+// Re-dispatch is idempotent: seated reviewers get no second copy.
 func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers []string, criteria string) (store.ReviewDetail, error) {
 	t, found, err := s.store.GetTask(taskID)
 	if err != nil {
@@ -46,7 +49,7 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 			store.ErrOwnerGate, taskID, t.State, t.OwnerApprovalState)
 	}
 	if len(reviewers) == 0 {
-		eligible, err := s.store.EligibleReviewers(taskID)
+		eligible, err := s.store.EligibleReviewers(taskID, s.now())
 		if err != nil {
 			return store.ReviewDetail{}, err
 		}
@@ -76,9 +79,10 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 		}
 		if missing > 0 {
 			s.raiseAlert(ctx, "review_unassigned:"+t.ID, t.Assignee,
-				fmt.Sprintf("task %s (%s, %s) awaits review of %s: needs %d reviewers, only %d eligible (role reviewer, confirmed for sensitive, not the executor)",
+				fmt.Sprintf("task %s (%s, %s) awaits review of %s: needs %d reviewers, only %d eligible (role reviewer, confirmed for sensitive, not the executor; ordinary_fallback=%v — a marked normal task opens to a present unoccupied worker after %s awaiting review)",
 					t.ID, t.Title, t.Sensitivity, t.ResultEnvelopeID,
-					t.Sensitivity.RequiredReviewers(), len(eligible)))
+					t.Sensitivity.RequiredReviewers(), len(eligible),
+					t.OrdinaryFallback, store.OrdinaryFallbackWait))
 			return store.ReviewDetail{}, fmt.Errorf(
 				"maestro: task %s needs %d reviewers, only %d eligible",
 				taskID, t.Sensitivity.RequiredReviewers(), len(eligible))
@@ -239,39 +243,57 @@ func (s *Service) afterReviewOutcome(ctx context.Context, env protocol.Envelope,
 	s.afterReviewDecision(ctx, outcome.Task, detail.Round)
 }
 
+// ordinaryFallbackSuffix is the closure-note suffix for alerts
+// and notices about a round carrying a fallback seat: the exact
+// record wording, so a fallback closure never reads as a
+// qualified review. "" for a qualified round.
+func (s *Service) ordinaryFallbackSuffix(taskID string, roundID int64) string {
+	rounds, err := s.store.ReviewRounds(taskID)
+	if err != nil {
+		return ""
+	}
+	for _, detail := range rounds {
+		if detail.Round.ID == roundID && detail.HasOrdinaryFallbackSeat() {
+			return " — " + store.OrdinaryFallbackClosureNote
+		}
+	}
+	return ""
+}
+
 // afterReviewDecision notifies/alerts for a round whose state is
 // decided or waiting on a decider. Open rounds notify nobody.
 func (s *Service) afterReviewDecision(ctx context.Context, t store.Task, round store.ReviewRound) {
+	fallbackSuffix := s.ordinaryFallbackSuffix(t.ID, round.ID)
 	switch round.State {
 	case store.ReviewOpen:
 		// Independence: no word to anyone until the quorum records.
 	case store.ReviewAccepted:
 		s.raiseAlert(ctx, "task_accepted", t.Assignee, s.acceptedSummary(t, round))
 		s.notifyMember(ctx, t.Assignee, "task_accepted", t.ID,
-			fmt.Sprintf("task %s result %s accepted after review round %d; it is the recorded winner",
-				t.ID, round.ResultEnvelopeID, round.Round),
+			fmt.Sprintf("task %s result %s accepted after review round %d; it is the recorded winner%s",
+				t.ID, round.ResultEnvelopeID, round.Round, fallbackSuffix),
 			fmt.Sprintf("task-notice:accepted:%s:%d", t.ID, round.Round))
 	case store.ReviewRepair:
 		s.notifyMember(ctx, t.Assignee, "task_repair_requested", t.ID,
-			fmt.Sprintf("task %s returned for repair (round %d of %d). Findings:\n%s\nResubmit a new task.result when fixed.",
-				t.ID, t.RepairRounds, store.MaxRepairRounds, s.findingsText(t.ID, round)),
+			fmt.Sprintf("task %s returned for repair (round %d of %d)%s. Findings:\n%s\nResubmit a new task.result when fixed.",
+				t.ID, t.RepairRounds, store.MaxRepairRounds, fallbackSuffix, s.findingsText(t.ID, round)),
 			fmt.Sprintf("task-notice:repair:%s:%d", t.ID, round.Round))
 	case store.ReviewRejected:
 		s.raiseAlert(ctx, "review_rejected", t.Assignee,
-			fmt.Sprintf("task %s (%s) result %s rejected in review round %d; findings are in the verdict record",
-				t.ID, t.Title, round.ResultEnvelopeID, round.Round))
+			fmt.Sprintf("task %s (%s) result %s rejected in review round %d; findings are in the verdict record%s",
+				t.ID, t.Title, round.ResultEnvelopeID, round.Round, fallbackSuffix))
 		s.notifyMember(ctx, t.Assignee, "task_rejected", t.ID,
-			fmt.Sprintf("task %s result %s was rejected in review. Findings:\n%s",
-				t.ID, round.ResultEnvelopeID, s.findingsText(t.ID, round)),
+			fmt.Sprintf("task %s result %s was rejected in review%s. Findings:\n%s",
+				t.ID, round.ResultEnvelopeID, fallbackSuffix, s.findingsText(t.ID, round)),
 			fmt.Sprintf("task-notice:rejected:%s:%d", t.ID, round.Round))
 	case store.ReviewTieBreak:
 		s.raiseAlert(ctx, "review_tie_break", t.Assignee,
-			fmt.Sprintf("task %s (%s) split verdicts in review round %d on %s; maestro tie-break needed (review-decide)",
-				t.ID, t.Title, round.Round, round.ResultEnvelopeID))
+			fmt.Sprintf("task %s (%s) split verdicts in review round %d on %s; maestro tie-break needed (review-decide)%s",
+				t.ID, t.Title, round.Round, round.ResultEnvelopeID, fallbackSuffix))
 	case store.ReviewEscalatedOwner:
 		s.raiseAlert(ctx, "review_escalated_owner", t.Assignee,
-			fmt.Sprintf("task %s (%s) reached the %d-repair cap and raises it to the owner; result %s awaits the owner's decision (review-decide --actor owner)",
-				t.ID, t.Title, store.MaxRepairRounds, round.ResultEnvelopeID))
+			fmt.Sprintf("task %s (%s) reached the %d-repair cap and raises it to the owner; result %s awaits the owner's decision (review-decide --actor owner)%s",
+				t.ID, t.Title, store.MaxRepairRounds, round.ResultEnvelopeID, fallbackSuffix))
 		s.notifyMember(ctx, t.Assignee, "task_escalated_owner", t.ID,
 			fmt.Sprintf("task %s reached the repair cap and raises it to the owner; wait for the decision, do not start another repair round",
 				t.ID),
@@ -290,17 +312,28 @@ func (s *Service) afterReviewDecision(ctx context.Context, t store.Task, round s
 func (s *Service) acceptedSummary(t store.Task, round store.ReviewRound) string {
 	rounds, _ := s.store.ReviewRounds(t.ID)
 	var seats []string
+	fallbackNote := ""
 	for _, detail := range rounds {
+		if detail.Round.ID == round.ID {
+			fallbackNote = detail.OrdinaryFallbackNote()
+		}
 		for _, seat := range detail.Assignments {
 			if seat.Verdict != "" {
-				seats = append(seats, fmt.Sprintf("round %d %s=%s",
-					detail.Round.Round, seat.Reviewer, seat.Verdict))
+				label := fmt.Sprintf("round %d %s=%s",
+					detail.Round.Round, seat.Reviewer, seat.Verdict)
+				if seat.OrdinaryFallback {
+					label += " (ordinary fallback)"
+				}
+				seats = append(seats, label)
 			}
 		}
 	}
 	summary := fmt.Sprintf("task %s (%s) accepted: result %s by %s, sensitivity %s, %d repair round(s), verdicts [%s]",
 		t.ID, t.Title, round.ResultEnvelopeID, t.Assignee, t.Sensitivity,
 		t.RepairRounds, strings.Join(seats, "; "))
+	if fallbackNote != "" {
+		summary += " — " + fallbackNote
+	}
 	if round.DecidedBy != "" {
 		summary += fmt.Sprintf(", decided by %s (%s)", round.DecidedBy, round.Decision)
 	}
@@ -388,6 +421,9 @@ func (s *Service) OwnerExceptionClose(ctx context.Context, taskID string, decisi
 		updated.ID, updated.Title, verb, detail.ResultEnvelopeID,
 		detail.EligibleReviewers, detail.RequiredReviewers,
 		detail.RoundStateBefore, reason)
+	if detail.OrdinaryFallback {
+		alertDetail += " — " + store.OrdinaryFallbackClosureNote
+	}
 	if decision == task.VerdictAccept {
 		// The accepted output reaches the owner on this alert too,
 		// exactly as a quorum acceptance's summary does.

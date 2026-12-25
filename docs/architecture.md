@@ -102,7 +102,13 @@
   tie-break/noted to the maestro round; no recorded verdict) can be closed only
   by the owner's recorded exception (`review-owner-close`,
   accept/reject with a mandatory reason, audited with its basis);
-  when a quorum is structurally available that path does not accept. Sensitive actions —
+  when a quorum is structurally available that path does not accept.
+  Explicitly marked ordinary work (`ordinary_fallback`, normal only,
+  never code review; ADR-0020) may instead be reviewed by a present,
+  unoccupied worker after its result waited 2h in `awaiting_review`
+  (qualified reviewers always first, no self-review), and the closure
+  record says "closed without a qualified reviewer (ordinary
+  fallback)". Sensitive actions —
   money; secrets/permissions, inviting a member, changing roles;
   irreversible deletion; external sending/publishing in the owner's name;
   production configuration changes; disclosing personal/financial data or

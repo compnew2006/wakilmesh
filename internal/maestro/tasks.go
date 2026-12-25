@@ -37,6 +37,11 @@ type AssignTaskParams struct {
 	Member     string
 	Candidates []string
 	Assign     task.Assign
+	// OrdinaryFallback marks the task at creation as ordinary
+	// work for the fallback review rule (owner decision
+	// 2026-12-25; store.Task.OrdinaryFallback). Normal
+	// sensitivity only; the store refuses otherwise.
+	OrdinaryFallback bool
 }
 
 // AssignTask records the assignment durably, then sends the sealed
@@ -115,6 +120,7 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 		if existing.Title != params.Assign.Title || existing.Mode != mode ||
 			existing.Sensitivity != params.Assign.Sensitivity ||
 			existing.SideEffectClass != params.Assign.SideEffectClass ||
+			existing.OrdinaryFallback != params.OrdinaryFallback ||
 			!sameAssignPayload(existing.AssignPayload, payload, taskID) ||
 			(mode == task.ModeNamed && existing.Attempt == 1 && existing.Assignee != params.Member) {
 			return store.Task{}, fmt.Errorf("maestro: task %s already exists with different work", taskID)
@@ -147,6 +153,7 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 		SensitiveActions:     params.Assign.SensitiveActions,
 		SideEffectClass:      params.Assign.SideEffectClass,
 		AssignPayload:        payload, Deadline: deadline, Actor: s.cfg.Name,
+		OrdinaryFallback: params.OrdinaryFallback,
 	}, s.now())
 	if err != nil {
 		if errors.Is(err, store.ErrStaleSkill) && params.Member != "" {

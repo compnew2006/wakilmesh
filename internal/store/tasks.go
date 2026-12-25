@@ -157,6 +157,21 @@ type Task struct {
 	// access expiry count from here (ADR-0013); leaving a
 	// terminal state (where the lifecycle allows it) clears it.
 	ClosedAt *time.Time
+	// OrdinaryFallback is the explicit per-task mark (owner
+	// decision 2026-12-25) that this is ordinary work — customer
+	// transcription/analysis, never code review — whose pending
+	// result a present, unoccupied non-reviewer may review after
+	// it has waited OrdinaryFallbackWait in awaiting_review.
+	// Default off; nothing infers it from the title, and it is
+	// only ever effective at sensitivity normal.
+	OrdinaryFallback bool
+	// AwaitingReviewSince is when the pending result entered
+	// awaiting_review (stamped on the transition, kept while
+	// parked from there at the owner gate/pause, cleared when
+	// the task leaves for repair/decision). Nil on pre-v18 rows
+	// that were not awaiting review at migration; eligibility
+	// then falls back to UpdatedAt as the documented stand-in.
+	AwaitingReviewSince *time.Time
 }
 
 // TaskResultRecord is one submitted result envelope and what the
@@ -185,6 +200,11 @@ type CreateTaskParams struct {
 	AssignPayload        []byte
 	Deadline             *time.Time
 	Actor                string
+	// OrdinaryFallback marks the task at creation as ordinary
+	// work eligible for the fallback review rule (see
+	// Task.OrdinaryFallback). Rejected unless sensitivity is
+	// normal after listed actions are applied.
+	OrdinaryFallback bool
 }
 
 const taskColumns = `task_id, title, mode, sensitivity, side_effect_class,
@@ -194,13 +214,15 @@ const taskColumns = `task_id, title, mode, sensitivity, side_effect_class,
 	result_envelope_id, accepted_result_envelope_id, outcome_resolution,
 	repair_rounds, classification_reason, sensitive_actions,
 	owner_approval_state, owner_approval_id, paused_from, pause_source,
-	pause_reason, narrowed_scope, plan_revision, closed_at`
+	pause_reason, narrowed_scope, plan_revision, closed_at,
+	ordinary_fallback, awaiting_review_since`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var candidates, excluded, past, sensitiveActions string
-	var deadline, assigned, accepted, progress, stuck, closed sql.NullInt64
+	var deadline, assigned, accepted, progress, stuck, closed, awaitingSince sql.NullInt64
 	var created, updated int64
+	var ordinaryFallback int
 	err := row.Scan(&t.ID, &t.Title, &t.Mode, &t.Sensitivity, &t.SideEffectClass,
 		&t.State, &t.Assignee, &candidates, &excluded, &past, &t.Attempt,
 		&t.AssignPayload, &deadline, &created, &updated, &assigned,
@@ -208,7 +230,8 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 		&t.ResultEnvelopeID, &t.AcceptedResultEnvelopeID, &t.OutcomeResolution,
 		&t.RepairRounds, &t.ClassificationReason, &sensitiveActions,
 		&t.OwnerApprovalState, &t.OwnerApprovalID, &t.PausedFrom,
-		&t.PauseSource, &t.PauseReason, &t.NarrowedScope, &t.PlanRevision, &closed)
+		&t.PauseSource, &t.PauseReason, &t.NarrowedScope, &t.PlanRevision, &closed,
+		&ordinaryFallback, &awaitingSince)
 	if err != nil {
 		return Task{}, err
 	}
@@ -240,6 +263,8 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	t.LastProgressAt = nullNanos(progress)
 	t.StuckAt = nullNanos(stuck)
 	t.ClosedAt = nullNanos(closed)
+	t.OrdinaryFallback = ordinaryFallback != 0
+	t.AwaitingReviewSince = nullNanos(awaitingSince)
 	return t, nil
 }
 
@@ -323,6 +348,25 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 	} else {
 		t.ClosedAt = nil
 	}
+	// AwaitingReviewSince stamps entry into awaiting_review and
+	// survives updates while there (marking, round opening) and
+	// while parked from there at the owner gate/pause; leaving
+	// for repair or a decision clears it so the next result
+	// starts its own ordinary-fallback wait.
+	switch {
+	case t.State == TaskAwaitingReview:
+		if t.AwaitingReviewSince == nil {
+			since := now.UTC()
+			t.AwaitingReviewSince = &since
+		}
+	case (t.State == TaskAwaitingOwnerApproval || t.State == TaskPausedOwner) &&
+		t.PausedFrom == TaskAwaitingReview:
+		// Parked from awaiting_review: the wait clock keeps its
+		// original stamp (the gate blocks dispatch meanwhile).
+	default:
+		t.AwaitingReviewSince = nil
+	}
+	ordinaryFallback := boolInt(t.OrdinaryFallback)
 	_, err := tx.Exec(
 		`UPDATE tasks SET title = ?, mode = ?, sensitivity = ?, side_effect_class = ?,
 			state = ?, assignee = ?, candidates = ?, excluded = ?, past_assignees = ?,
@@ -333,7 +377,8 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 			repair_rounds = ?, classification_reason = ?,
 			sensitive_actions = ?, owner_approval_state = ?,
 			owner_approval_id = ?, paused_from = ?, pause_source = ?,
-			pause_reason = ?, narrowed_scope = ?, plan_revision = ?, closed_at = ?
+			pause_reason = ?, narrowed_scope = ?, plan_revision = ?, closed_at = ?,
+			ordinary_fallback = ?, awaiting_review_since = ?
 		 WHERE task_id = ?`,
 		t.Title, t.Mode, t.Sensitivity, t.SideEffectClass, t.State, t.Assignee,
 		marshalNames(t.Candidates), marshalNames(t.Excluded), marshalNames(t.PastAssignees),
@@ -345,7 +390,8 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 		t.ClassificationReason, marshalSensitiveActions(t.SensitiveActions),
 		string(t.OwnerApprovalState), t.OwnerApprovalID, string(t.PausedFrom),
 		t.PauseSource, t.PauseReason, t.NarrowedScope, t.PlanRevision,
-		timePtrNanos(t.ClosedAt), t.ID)
+		timePtrNanos(t.ClosedAt), ordinaryFallback,
+		timePtrNanos(t.AwaitingReviewSince), t.ID)
 	return err
 }
 
@@ -474,6 +520,11 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 	if len(actions) > 0 {
 		params.Sensitivity = task.SensitivitySensitive
 	}
+	if params.OrdinaryFallback && params.Sensitivity != task.SensitivityNormal {
+		return Task{}, fmt.Errorf(
+			"store: ordinary_fallback is only for sensitivity normal work, task %s is %s",
+			params.ID, params.Sensitivity)
+	}
 	if len(params.AssignPayload) == 0 {
 		return Task{}, fmt.Errorf("store: assign payload is required")
 	}
@@ -510,6 +561,7 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 		Sensitivity: params.Sensitivity, SideEffectClass: params.SideEffectClass,
 		ClassificationReason: params.ClassificationReason,
 		SensitiveActions:     actions,
+		OrdinaryFallback:     params.OrdinaryFallback,
 		OwnerApprovalState:   task.OwnerApprovalNotRequired,
 		PlanRevision:         1,
 		Candidates:           params.Candidates, AssignPayload: params.AssignPayload,
@@ -540,7 +592,7 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO tasks (`+taskColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		created.ID, created.Title, created.Mode, created.Sensitivity,
 		created.SideEffectClass, created.State, created.Assignee,
 		marshalNames(created.Candidates), marshalNames(created.Excluded),
@@ -550,7 +602,8 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 		timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0,
 		created.ClassificationReason, marshalSensitiveActions(created.SensitiveActions),
 		string(created.OwnerApprovalState), "", string(created.PausedFrom),
-		"", "", "", created.PlanRevision, nil); err != nil {
+		"", "", "", created.PlanRevision, nil,
+		boolInt(created.OrdinaryFallback), nil); err != nil {
 		return Task{}, err
 	}
 	if _, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,
@@ -562,6 +615,7 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 			"sensitive_actions":     sensitiveActionNames(created.SensitiveActions),
 			"owner_approval":        string(created.OwnerApprovalState),
 			"side_effect_class":     string(created.SideEffectClass),
+			"ordinary_fallback":     created.OrdinaryFallback,
 		}, now); err != nil {
 		return Task{}, err
 	}
