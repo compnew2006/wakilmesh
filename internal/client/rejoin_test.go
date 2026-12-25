@@ -138,6 +138,54 @@ func TestRejoinDeliversPendingEnvelopeFirst(t *testing.T) {
 	}
 }
 
+// A pending envelope that fails permanently during the rejoin
+// flush delivered nothing, so rejoin must not report success: it
+// presents a fresh envelope with the invite given in the same
+// call. (Independent review finding on PR #76.)
+func TestRejoinPendingPermanentFailurePresentsFreshEnvelope(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	f.join()
+
+	// Queue a pending rejoin envelope while the relay send is down.
+	f.mailbox.setFail(false, true, false)
+	if err := f.client.Rejoin(ctx, "doomed-invite-secret"); err == nil {
+		t.Fatal("rejoin with relay send down succeeded")
+	}
+	f.mailbox.setFail(false, false, false)
+	// The pending envelope's delivery now fails permanently (409);
+	// the fresh presentation in the same call must still land.
+	f.mailbox.setConflictNextSend()
+	if err := f.client.Rejoin(ctx, "fresh-invite-secret"); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.mailbox.allFor("maestro")
+	if len(msgs) != 2 {
+		t.Fatalf("relay messages: %d, want 2 (original join + fresh rejoin)", len(msgs))
+	}
+	env, err := protocol.Decode([]byte(msgs[1].Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := protocol.OpenJoin(env, f.maestro)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.InviteSecret != "fresh-invite-secret" {
+		t.Fatalf("delivered envelope carries %q, want the fresh presentation", payload.InviteSecret)
+	}
+	outbound, err := f.client.Outbound(10)
+	if err != nil || len(outbound) != 3 {
+		t.Fatalf("outbound: %+v err=%v, want join + failed + fresh", outbound, err)
+	}
+	wantStates := []string{client.StateSent, client.StateFailed, client.StateSent}
+	for i, want := range wantStates {
+		if outbound[i].State != want {
+			t.Fatalf("outbound[%d] state=%s, want %s (%+v)", i, outbound[i].State, want, outbound[i])
+		}
+	}
+}
+
 // End to end, the live incident shape: a revoked name's new
 // identity joins locally (relay accepts, joined=true) but the
 // maestro refuses the join as revoked before consuming the instant

@@ -207,24 +207,43 @@ func (c *Client) Rejoin(ctx context.Context, inviteSecret string) error {
 	// queueing a second envelope behind it. The invite presented
 	// here is not consumed locally, so if the maestro refuses the
 	// pending envelope, Rejoin can present this invite afresh.
-	var pending int
-	_ = c.db.QueryRow(`SELECT COUNT(*) FROM outbound
-		WHERE purpose IN ('join', 'rejoin') AND state = ?`, StatePending).Scan(&pending)
-	if pending > 0 {
+	// Success requires one of those exact envelopes to reach
+	// StateSent: a pending envelope that fails permanently during
+	// the flush (relay conflict/too-large/invalid-shape) leaves
+	// nothing delivered, so recovery continues below with a fresh
+	// envelope in this same call instead of reporting success.
+	pendingIDs, err := c.pendingJoinEnvelopeIDsLocked()
+	if err != nil {
+		return err
+	}
+	if len(pendingIDs) > 0 {
 		if _, err := c.flushOutboundLocked(ctx); err != nil {
 			return err
 		}
-		_ = c.db.QueryRow(`SELECT COUNT(*) FROM outbound
-			WHERE purpose IN ('join', 'rejoin') AND state = ?`, StatePending).Scan(&pending)
-		if pending > 0 {
+		delivered, stillPending := 0, 0
+		for _, pendingID := range pendingIDs {
+			var state string
+			_ = c.db.QueryRow(`SELECT state FROM outbound WHERE envelope_id = ?`, pendingID).Scan(&state)
+			switch state {
+			case StateSent:
+				delivered++
+			case StatePending:
+				stillPending++
+			}
+		}
+		if stillPending > 0 {
 			return errors.New("client: a previous join envelope is still queued but not yet accepted by the relay; retry rejoin")
 		}
-		if err := c.setMeta("rejoin_sent_at", formatTime(c.now())); err != nil {
-			return err
+		if delivered > 0 {
+			if err := c.setMeta("rejoin_sent_at", formatTime(c.now())); err != nil {
+				return err
+			}
+			c.logger.Info("pending join envelope delivered to maestro on rejoin; no new envelope queued",
+				"member", c.Member(), "fingerprint", c.Fingerprint())
+			return nil
 		}
-		c.logger.Info("pending join envelope delivered to maestro on rejoin; no new envelope queued",
+		c.logger.Warn("pending join envelope failed permanently on rejoin; presenting a fresh envelope",
 			"member", c.Member(), "fingerprint", c.Fingerprint())
-		return nil
 	}
 	// A permanently failed previous envelope never reached the
 	// maestro, so it does not block recovery with a fresh envelope
@@ -238,6 +257,9 @@ func (c *Client) Rejoin(ctx context.Context, inviteSecret string) error {
 	}
 	var state string
 	_ = c.db.QueryRow(`SELECT state FROM outbound WHERE envelope_id = ?`, id).Scan(&state)
+	if state == StateFailed {
+		return errors.New("client: rejoin envelope failed permanently at the relay (see outbound); retry rejoin with a live invite")
+	}
 	if state != StateSent {
 		return errors.New("client: rejoin envelope queued but not yet accepted by the relay; retry rejoin")
 	}
@@ -247,6 +269,26 @@ func (c *Client) Rejoin(ctx context.Context, inviteSecret string) error {
 	c.logger.Info("rejoin envelope sent to maestro, pending maestro confirmation",
 		"member", c.Member(), "fingerprint", c.Fingerprint())
 	return nil
+}
+
+// pendingJoinEnvelopeIDsLocked lists the join/rejoin envelopes
+// still pending outbound, oldest first.
+func (c *Client) pendingJoinEnvelopeIDsLocked() ([]string, error) {
+	rows, err := c.db.Query(`SELECT envelope_id FROM outbound
+		WHERE purpose IN ('join', 'rejoin') AND state = ? ORDER BY seq`, StatePending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // queueJoinEnvelopeLocked seals a fresh join envelope (identity,

@@ -335,7 +335,8 @@ func (c *cliEnv) cmdRejoin(args []string) error {
 	if err := cl.Rejoin(c.ctx, invite); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "rejoin sent to %s; pending maestro confirmation (%s)\n",
+	fmt.Fprintf(c.stdout, "rejoin delivered to %s; pending maestro confirmation (%s)\n"+
+		"if a join envelope was already pending, that envelope was delivered and the invite just presented was not consumed; see outbound\n",
 		cl.MaestroName(), cl.Fingerprint())
 	return nil
 }

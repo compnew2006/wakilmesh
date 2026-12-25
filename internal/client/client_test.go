@@ -34,7 +34,10 @@ type fakeMailbox struct {
 	failAll  bool
 	failSend bool
 	failAck  bool
-	seq      int
+	// conflictNextSend makes the next /send answer 409 once: a
+	// permanent relay failure for that envelope.
+	conflictNextSend bool
+	seq              int
 }
 
 type fakeMessage struct {
@@ -54,6 +57,12 @@ func (f *fakeMailbox) seedInvite(member, invite string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.invites[invite] = member
+}
+
+func (f *fakeMailbox) setConflictNextSend() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.conflictNextSend = true
 }
 
 func (f *fakeMailbox) setFail(all, send, ack bool) {
@@ -177,6 +186,12 @@ func (f *fakeMailbox) handler() http.Handler {
 		json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.conflictNextSend {
+			f.conflictNextSend = false
+			w.WriteHeader(409)
+			json.NewEncoder(w).Encode(map[string]string{"error": "id_conflict"})
+			return
+		}
 		if f.failSend {
 			w.WriteHeader(503)
 			json.NewEncoder(w).Encode(map[string]string{"error": "unavailable"})

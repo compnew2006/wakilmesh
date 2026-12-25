@@ -210,7 +210,7 @@ func TestClientCLIEndToEnd(t *testing.T) {
 		t.Fatal("rejoin without env invite succeeded")
 	}
 	env["CLIENT_INVITE"] = "fresh-invite-secret"
-	if out, errOut, code := run("rejoin"); code != 0 || !strings.Contains(out, "rejoin sent") {
+	if out, errOut, code := run("rejoin"); code != 0 || !strings.Contains(out, "rejoin delivered") {
 		t.Fatalf("rejoin code=%d out=%s stderr=%s", code, out, errOut)
 	}
 
