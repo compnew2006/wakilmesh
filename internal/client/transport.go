@@ -122,6 +122,14 @@ func (c *Client) JoinMailbox(ctx context.Context, invite string) error {
 // envelope and the invite secret never rests in plaintext. The
 // member stays pending owner fingerprint confirmation at the
 // maestro until the owner confirms (ADR-0006).
+//
+// joined_at records only that the relay accepted the envelope; it
+// is not maestro confirmation. If the maestro refuses that join
+// (for example a revoked name before the instant-rejoin route
+// existed), the refusal is acked away at the relay and never
+// reaches this client, so the local joined state can strand the
+// member: Join refuses as already joined and no fresh envelope can
+// be sent. Rejoin is the supported recovery for exactly that state.
 func (c *Client) Join(ctx context.Context, inviteSecret string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -142,24 +150,7 @@ func (c *Client) Join(ctx context.Context, inviteSecret string) error {
 		if inviteSecret == "" {
 			return errors.New("client: invite secret is required to join")
 		}
-		maestro, ok, err := c.peer(c.maestroName)
-		if err != nil || !ok {
-			return fmt.Errorf("client: pinned maestro peer missing: %v", err)
-		}
-		cfg, err := c.loadConfig()
-		if err != nil {
-			return err
-		}
-		id, err := randomID("c-join-")
-		if err != nil {
-			return err
-		}
-		env, err := protocol.NewJoinEnvelope(c.identity, maestro.Identity, inviteSecret,
-			cfg.skillVersion, cfg.capabilities, id, id, c.now().UTC())
-		if err != nil {
-			return err
-		}
-		if err := c.queueOutbound(env, "join", nil); err != nil {
+		if _, err := c.queueJoinEnvelopeLocked(inviteSecret, "join", "c-join-"); err != nil {
 			return err
 		}
 	}
@@ -178,6 +169,155 @@ func (c *Client) Join(ctx context.Context, inviteSecret string) error {
 	c.logger.Info("join envelope sent to maestro, pending owner fingerprint confirmation",
 		"member", c.Member(), "fingerprint", c.Fingerprint())
 	return nil
+}
+
+// Rejoin sends a fresh sealed join envelope under the same local
+// identity for a member whose local joined state is already set
+// but whose membership the maestro never confirmed — the stranded
+// state a refused join leaves behind (see Join). It is the only
+// supported way to present an invite again; local state, queue,
+// peers, and the mailbox token are untouched, and joined_at keeps
+// the original join time (rejoin_sent_at records this attempt).
+//
+// The client cannot see maestro confirmation, so Rejoin does not
+// pretend to check it: the guard is maestro-side, exactly as for
+// Join. A live one-time invite bound to this name and role must be
+// presented, a revoked name additionally requires the instant path
+// with the recorded expected fingerprint matching this identity
+// (ADR-0015), a name registered with different keys is refused,
+// and refused attempts count against the maestro's hourly
+// join-failure rate limit. A confirmed member presenting a fresh
+// invite gains nothing: the maestro keeps its existing roles and
+// only consumes the invite. Run Rejoin only on the owner's word
+// that the maestro has not confirmed this membership.
+func (c *Client) Rejoin(ctx context.Context, inviteSecret string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.refreshIdentityLocked(); err != nil {
+		return err
+	}
+	if !c.joined() {
+		return ErrNotJoined
+	}
+	if inviteSecret == "" {
+		return errors.New("client: invite secret is required to rejoin")
+	}
+	// A join/rejoin envelope still pending outbound already holds a
+	// sealed invite presentation: deliver that one instead of
+	// queueing a second envelope behind it. The invite presented
+	// here is not consumed locally, so if the maestro refuses the
+	// pending envelope, Rejoin can present this invite afresh.
+	// Success requires one of those exact envelopes to reach
+	// StateSent: a pending envelope that fails permanently during
+	// the flush (relay conflict/too-large/invalid-shape) leaves
+	// nothing delivered, so recovery continues below with a fresh
+	// envelope in this same call instead of reporting success.
+	pendingIDs, err := c.pendingJoinEnvelopeIDsLocked()
+	if err != nil {
+		return err
+	}
+	if len(pendingIDs) > 0 {
+		if _, err := c.flushOutboundLocked(ctx); err != nil {
+			return err
+		}
+		delivered, stillPending := 0, 0
+		for _, pendingID := range pendingIDs {
+			var state string
+			_ = c.db.QueryRow(`SELECT state FROM outbound WHERE envelope_id = ?`, pendingID).Scan(&state)
+			switch state {
+			case StateSent:
+				delivered++
+			case StatePending:
+				stillPending++
+			}
+		}
+		if stillPending > 0 {
+			return errors.New("client: a previous join envelope is still queued but not yet accepted by the relay; retry rejoin")
+		}
+		if delivered > 0 {
+			if err := c.setMeta("rejoin_sent_at", formatTime(c.now())); err != nil {
+				return err
+			}
+			c.logger.Info("pending join envelope delivered to maestro on rejoin; no new envelope queued",
+				"member", c.Member(), "fingerprint", c.Fingerprint())
+			return nil
+		}
+		c.logger.Warn("pending join envelope failed permanently on rejoin; presenting a fresh envelope",
+			"member", c.Member(), "fingerprint", c.Fingerprint())
+	}
+	// A permanently failed previous envelope never reached the
+	// maestro, so it does not block recovery with a fresh envelope
+	// and a live invite; it stays visible in outbound.
+	id, err := c.queueJoinEnvelopeLocked(inviteSecret, "rejoin", "c-rejoin-")
+	if err != nil {
+		return err
+	}
+	if _, err := c.flushOutboundLocked(ctx); err != nil {
+		return err
+	}
+	var state string
+	_ = c.db.QueryRow(`SELECT state FROM outbound WHERE envelope_id = ?`, id).Scan(&state)
+	if state == StateFailed {
+		return errors.New("client: rejoin envelope failed permanently at the relay (see outbound); retry rejoin with a live invite")
+	}
+	if state != StateSent {
+		return errors.New("client: rejoin envelope queued but not yet accepted by the relay; retry rejoin")
+	}
+	if err := c.setMeta("rejoin_sent_at", formatTime(c.now())); err != nil {
+		return err
+	}
+	c.logger.Info("rejoin envelope sent to maestro, pending maestro confirmation",
+		"member", c.Member(), "fingerprint", c.Fingerprint())
+	return nil
+}
+
+// pendingJoinEnvelopeIDsLocked lists the join/rejoin envelopes
+// still pending outbound, oldest first.
+func (c *Client) pendingJoinEnvelopeIDsLocked() ([]string, error) {
+	rows, err := c.db.Query(`SELECT envelope_id FROM outbound
+		WHERE purpose IN ('join', 'rejoin') AND state = ? ORDER BY seq`, StatePending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// queueJoinEnvelopeLocked seals a fresh join envelope (identity,
+// role, capabilities, skill version, one-time invite secret) to
+// the pinned maestro and durably queues it outbound under purpose
+// ("join" or "rejoin"), so the invite secret never rests in
+// plaintext and a relay failure retries the same sealed envelope.
+func (c *Client) queueJoinEnvelopeLocked(inviteSecret, purpose, idPrefix string) (string, error) {
+	maestro, ok, err := c.peer(c.maestroName)
+	if err != nil || !ok {
+		return "", fmt.Errorf("client: pinned maestro peer missing: %v", err)
+	}
+	cfg, err := c.loadConfig()
+	if err != nil {
+		return "", err
+	}
+	id, err := randomID(idPrefix)
+	if err != nil {
+		return "", err
+	}
+	env, err := protocol.NewJoinEnvelope(c.identity, maestro.Identity, inviteSecret,
+		cfg.skillVersion, cfg.capabilities, id, id, c.now().UTC())
+	if err != nil {
+		return "", err
+	}
+	if err := c.queueOutbound(env, purpose, nil); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // Announce sends the plaintext self-signed member.announce
@@ -356,9 +496,9 @@ func (c *Client) queueOutbound(env protocol.Envelope, purpose string, payload []
 	}
 	// Operating limit: pending outbound is hard-capped so a dead
 	// relay cannot fill the disk; the decline is visible to the
-	// sender instead of silent unbounded queueing. Join mail is
-	// exempt (one envelope, needed to recover).
-	if purpose != "join" {
+	// sender instead of silent unbounded queueing. Join/rejoin mail
+	// is exempt (one envelope, needed to recover).
+	if purpose != "join" && purpose != "rejoin" {
 		var pending int
 		if err := c.db.QueryRow(`SELECT COUNT(*) FROM outbound WHERE state = ?`, StatePending).Scan(&pending); err != nil {
 			return err

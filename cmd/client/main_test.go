@@ -200,6 +200,19 @@ func TestClientCLIEndToEnd(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "worker-a") || !strings.Contains(out, "joined=true") {
 		t.Fatalf("status code=%d out=%s", code, out)
 	}
+	// Already joined locally: join refuses and names the recovery;
+	// rejoin presents a fresh invite from the env, never a flag.
+	if _, errOut, code := run("join"); code == 0 || !strings.Contains(errOut, "rejoin") {
+		t.Fatalf("second join code=%d stderr=%s", code, errOut)
+	}
+	delete(env, "CLIENT_INVITE")
+	if _, _, code := run("rejoin"); code == 0 {
+		t.Fatal("rejoin without env invite succeeded")
+	}
+	env["CLIENT_INVITE"] = "fresh-invite-secret"
+	if out, errOut, code := run("rejoin"); code != 0 || !strings.Contains(out, "rejoin delivered") {
+		t.Fatalf("rejoin code=%d out=%s stderr=%s", code, out, errOut)
+	}
 
 	// Maestro work arrives at the relay; poll queues it; the hook
 	// adapter wakes exactly once with the payload.

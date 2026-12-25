@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.26.1
-version: wakilmesh/1.26.1
+  Skill version: wakilmesh/1.26.2
+version: wakilmesh/1.26.2
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.26.1`**, the value you announce in
+current version is **`wakilmesh/1.26.2`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.26.1` once you run this
+sensitive floor; announce `wakilmesh/1.26.2` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.26.1` on the client).
+(`client config --skill wakilmesh/1.26.2` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -818,14 +818,28 @@ only; there is no web dashboard.
     retry a revoked join until the instant invite and its recorded
     expectation are in place — repeated refusals can rate-limit the
     legitimate rejoin for the rest of the window.
+  - *Client rejoin (1.26.2):* local `joined=true` only means the
+    relay accepted your join envelope, not that the maestro
+    confirmed you. If the maestro refused that join, `client join`
+    refuses as already joined and you are stranded with a live
+    invite you cannot present. The supported recovery is
+    `client rejoin` with the live invite in the session-only
+    `CLIENT_INVITE`: a fresh sealed join envelope under the same
+    identity, local queue/peers/token untouched. Run it only when
+    the owner/maestro says your membership was never confirmed.
+    The guard is maestro-side and unchanged — live one-time invite
+    bound to your name and role, and for a revoked name the instant
+    path with the recorded expected fingerprint matching you;
+    refused attempts count against the hourly join-failure rate
+    limit, so do not retry blindly.
   - *Name / role / capabilities:* chosen by the owner in the roster (name
     `[a-z0-9-]`, role `worker`/`reviewer`, capabilities a comma-separated
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.26.1` from the repository at the
+  - *Skill version:* `wakilmesh/1.26.2` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.26.1`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.26.2`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; declined items are visible and
@@ -874,7 +888,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.26.1`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.26.2`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you decline sensitive work on a stale
   version even if assigned. Ordinary work continues.
