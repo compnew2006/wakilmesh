@@ -125,6 +125,7 @@ const usage = `usage: maestro <command> [flags]
   file-accept   make a version canonical (conflict accept = resolution)
   file-reject   close a non-canonical version (reason recorded)
   file-send     distribute a version (default canonical) to a member
+  file-import   register a local file as a canonical artifact version
   project-create  create a long multi-step project from a strict JSON spec
   projects        list projects with progress roll-up
   project-show    one project: steps, checkpoints, roll-up
@@ -188,7 +189,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"poll":            c.cmdPoll, "serve": c.cmdServe,
 		"file-list": c.cmdFileList, "file-show": c.cmdFileShow,
 		"file-accept": c.cmdFileDecide(true), "file-reject": c.cmdFileDecide(false),
-		"file-send":      c.cmdFileSend,
+		"file-send": c.cmdFileSend, "file-import": c.cmdFileImport,
 		"project-create": c.cmdProjectCreate, "projects": c.cmdProjects,
 		"project-show": c.cmdProjectShow, "project-resume": c.cmdProjectResume,
 		"project-checkpoint": c.cmdProjectCheckpoint,

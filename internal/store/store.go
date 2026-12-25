@@ -74,13 +74,18 @@ import (
 // members.activity_state/activity_task_id/activity_at (the live
 // state from the member's last heartbeat; it expires with the
 // heartbeat and is never a content record).
+// v17 (maestro local file import, owner order 2026-12-25) adds
+// artifact_imports: the idempotency record for `maestro
+// file-import`, which registers a file the maestro already holds
+// locally as a canonical artifact version for file-send. Additive
+// only; no wire or member change.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 16
+const schemaVersion = 17
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -619,6 +624,26 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS artifacts_no_delete
 			BEFORE DELETE ON artifacts
 			BEGIN SELECT RAISE(ABORT, 'artifact registry is append-only'); END`,
+		// Local imports (v17): one row per file-import
+		// idempotency key, naming the version it created, so a
+		// retry with the same content returns that version and a
+		// retry with different content is refused. Append-only
+		// like the registry it points into.
+		`CREATE TABLE IF NOT EXISTS artifact_imports (
+			idempotency_key TEXT PRIMARY KEY,
+			artifact_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			sha256 TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			created_at INTEGER NOT NULL)`,
+		`CREATE TRIGGER IF NOT EXISTS artifact_imports_no_delete
+			BEFORE DELETE ON artifact_imports
+			BEGIN SELECT RAISE(ABORT, 'artifact import record is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS artifact_imports_no_update
+			BEFORE UPDATE ON artifact_imports
+			BEGIN SELECT RAISE(ABORT, 'artifact import record is append-only'); END`,
 		// Projects (Task 11): a durable DAG of steps. The step spec
 		// (brief, assignee/candidates, dependencies) rests here so
 		// resume after a maestro crash needs no one's memory; a

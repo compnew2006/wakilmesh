@@ -961,7 +961,14 @@ decision:
   distribution comes from the maestro only (`maestro file-send` or in reply
   to a request). File bytes directly between two members are not accepted
   visibly and not relayed: outside the registry there are no versions, no
-  conflicts, and no canonical copy.
+  conflicts, and no canonical copy. A file the maestro already holds
+  locally (for example a customer voice note the owner handed it) enters
+  the same registry through `maestro file-import` (owner order
+  2026-12-25): same 2 MiB cap, excluded types, and safe-name rules, and
+  the import itself is the recorded acceptance act, so the version lands
+  canonical with actor and reason in the audit; distribution to a member
+  is still a separate explicit `file-send`. Importing never sends
+  anything to a member by itself.
 - **Fetch is access-checked and expires (ADR-0012/0013):**
   `file.request` distributes a version only to its submitter, the
   artifact's creator, or a participant of the task it was submitted
@@ -1010,8 +1017,13 @@ decision:
   moves through the owner's channel by the owner's decision, never across
   the bridge.
 - Re-uploading the same work with the same `--idempotency-key` is safe: no
-  second version and no duplicated chunk effect. An artifact's name is
-  fixed under its id; renaming is a new artifact with a new id.
+  second version and no duplicated chunk effect. The same holds for
+  `maestro file-import`: the key is recorded with the artifact, name,
+  size, and hash it first imported; repeating it with identical content
+  returns the recorded version, and repeating it with different content
+  is refused visibly and audited, never a silent second version. An
+  artifact's name is fixed under its id; renaming is a new artifact with
+  a new id.
 
 ## 13. Long multi-step projects
 
