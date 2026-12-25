@@ -3,7 +3,7 @@ package protocol
 import "testing"
 
 func TestSkillVersionSensitiveFloor(t *testing.T) {
-	if CurrentSkillVersion != "wakilmesh/1.26.1" {
+	if CurrentSkillVersion != "wakilmesh/1.26.2" {
 		t.Fatalf("current=%q", CurrentSkillVersion)
 	}
 	if MinSensitiveSkillVersion != "wakilmesh/1.10.0" {

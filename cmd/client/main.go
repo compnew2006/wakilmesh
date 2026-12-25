@@ -51,6 +51,9 @@ const usage = `usage: client <command> [flags]
   init          create identity + local queue, pin the maestro fingerprint
   join-mailbox  redeem the mailbox invite (env CLIENT_MAILBOX_INVITE)
   join          send the sealed protocol join (env CLIENT_INVITE)
+  rejoin        send a fresh join envelope under the same identity
+                when already joined locally but the maestro never
+                confirmed membership (env CLIENT_INVITE, live invite)
   announce      announce identity/role/capabilities/skill to the maestro
   heartbeat     heartbeat with durable-receipt acks
   health        check the mailbox relay
@@ -105,7 +108,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		return 2
 	}
 	commands := map[string]func([]string) error{
-		"init": c.cmdInit, "join-mailbox": c.cmdJoinMailbox, "join": c.cmdJoin,
+		"init": c.cmdInit, "join-mailbox": c.cmdJoinMailbox, "join": c.cmdJoin, "rejoin": c.cmdRejoin,
 		"announce": c.cmdAnnounce, "heartbeat": c.cmdHeartbeat, "health": c.cmdHealth,
 		"serve": c.cmdServe, "poll": c.cmdPoll, "send": c.cmdSend,
 		"hook": c.cmdHook, "next": c.cmdNext, "done": c.cmdDone,
@@ -315,6 +318,24 @@ func (c *cliEnv) cmdJoin(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "join sent to %s; pending owner fingerprint confirmation (%s)\n",
+		cl.MaestroName(), cl.Fingerprint())
+	return nil
+}
+
+func (c *cliEnv) cmdRejoin(args []string) error {
+	cl, err := c.open(c.flags("rejoin"), args)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	invite := c.getenv("CLIENT_INVITE")
+	if invite == "" {
+		return fmt.Errorf("CLIENT_INVITE env is required (invite secrets never pass through flags)")
+	}
+	if err := cl.Rejoin(c.ctx, invite); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "rejoin sent to %s; pending maestro confirmation (%s)\n",
 		cl.MaestroName(), cl.Fingerprint())
 	return nil
 }
