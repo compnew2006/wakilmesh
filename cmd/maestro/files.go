@@ -2,8 +2,12 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"time"
 
+	"wakilmesh/internal/files"
 	"wakilmesh/internal/maestro"
 	"wakilmesh/internal/store"
 )
@@ -12,7 +16,10 @@ import (
 // file-list/file-show read the registry; file-accept moves the
 // canonical pointer (accepting a conflict is the explicit
 // resolution); file-reject closes a version; file-send distributes
-// a version (default canonical) to a member.
+// a version (default canonical) to a member. file-import registers
+// a file the maestro already holds locally as a canonical version
+// (owner order 2026-12-25), the maestro-side counterpart of
+// client file-upload.
 
 func printArtifact(c *cliEnv, art store.Artifact) {
 	fmt.Fprintf(c.stdout, "%s %q canonical=v%d created_by=%s\n",
@@ -151,5 +158,78 @@ func (c *cliEnv) cmdFileSend(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "artifact %s v%d queued for %s\n", *artifact, *version, *to)
+	return nil
+}
+
+// cmdFileImport reads a local file (regular file only, no symlink
+// following, transfer cap enforced before and during the read)
+// and registers it as a canonical artifact version. Nothing is
+// sent to any member: distribution stays an explicit file-send.
+func (c *cliEnv) cmdFileImport(args []string) error {
+	fs := c.flags("file-import")
+	dbPath := c.dbFlag(fs)
+	artifact := fs.String("artifact", "", "artifact id")
+	name := fs.String("name", "", "artifact name (safe relative path; default: file base name)")
+	path := fs.String("path", "", "local file to import")
+	actor := fs.String("actor", "maestro", "importer: maestro|owner")
+	reason := fs.String("reason", "", "import reason (recorded)")
+	nonce := fs.String("idempotency-key", "", "import idempotency key (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *artifact == "" || *path == "" || *reason == "" || *nonce == "" {
+		return fmt.Errorf("--artifact, --path, --reason and --idempotency-key are required")
+	}
+	if *actor != "maestro" && *actor != "owner" {
+		return fmt.Errorf("--actor must be maestro or owner")
+	}
+	info, err := os.Lstat(*path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; import the real file path", *path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", *path)
+	}
+	if info.Size() > files.MaxTransferBytes {
+		return fmt.Errorf("%s is %d bytes, over the %d transfer cap; reference mode is for member uploads, an oversize local file moves over the owner's channel",
+			*path, info.Size(), files.MaxTransferBytes)
+	}
+	f, err := os.Open(*path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// Cap the read itself, not just the stat: a file growing
+	// between stat and read must not slip past the limit.
+	data, err := io.ReadAll(io.LimitReader(f, files.MaxTransferBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > files.MaxTransferBytes {
+		return fmt.Errorf("%s grew past the %d transfer cap while reading", *path, files.MaxTransferBytes)
+	}
+	artifactName := *name
+	if artifactName == "" {
+		artifactName = filepath.Base(*path)
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	imp, err := st.ImportArtifact(*artifact, artifactName, *actor, *reason, *nonce, data, time.Now())
+	if err != nil {
+		return err
+	}
+	if imp.AlreadyImported {
+		fmt.Fprintf(c.stdout, "artifact %s v%d %q already imported (idempotency key seen, no new version) size=%d sha256=%s\n",
+			imp.ArtifactID, imp.Version, imp.Name, imp.Size, imp.SHA256)
+		return nil
+	}
+	fmt.Fprintf(c.stdout, "artifact %s v%d %q imported canonical size=%d sha256=%s\n",
+		imp.ArtifactID, imp.Version, imp.Name, imp.Size, imp.SHA256)
 	return nil
 }

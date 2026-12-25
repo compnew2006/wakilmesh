@@ -1,6 +1,33 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-23)
+## Current status (English summary, 2026-12-25)
+
+- **Maestro local file import (owner order 2026-12-25):** new
+  `maestro file-import --artifact --path --reason
+  --idempotency-key [--name] [--actor maestro|owner]` registers a
+  file the maestro already holds locally (the motivating case: a
+  customer voice note to distribute to the free Instinct for
+  transcription) as a canonical artifact version, distributable
+  by the existing `file-send`. Before this, `file-send` could
+  only distribute member-uploaded artifacts and task scope caps
+  at 4000 bytes, so maestro-held bytes had no registry path.
+  Same section-12 rules as upload (2 MiB cap, excluded types and
+  executable magic refused, safe relative name, SHA-256 + size
+  recorded); the local read refuses symlinks/non-regular files
+  and caps the read itself. Import is the recorded acceptance
+  act (actor + reason, `artifact.imported` audit), so the
+  version lands accepted/canonical in one transaction; nothing
+  is sent to a member by import alone. Idempotency key recorded
+  in new append-only `artifact_imports` (schema v17, additive,
+  maestro-local; no wire or member change, skill version not
+  bumped): same key + same content returns the recorded version
+  (`artifact.import_duplicate`), same key + different content
+  is refused visibly and audited (`artifact.import_refused`).
+  Importing over an existing artifact adds a version based on
+  the current canonical and moves the pointer; history is kept.
+  Note: schema v17 means an older maestro binary refuses a
+  database this build has opened (the standing migration rule);
+  members are unaffected.
 
 - **Maestro serve reliability (owner order 2026-12-23):** root
   cause of the repeated member-silence incidents was not the

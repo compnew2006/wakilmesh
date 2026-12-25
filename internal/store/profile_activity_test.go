@@ -108,7 +108,7 @@ func TestTouchHeartbeatStateProfileAndActivity(t *testing.T) {
 // back) migrates through the ALTER path: members survive, the
 // new columns take their defaults, and a profile write after
 // migration reads back.
-func TestSchemaV15MigratesToV16ProfileColumns(t *testing.T) {
+func TestSchemaV15MigratesToCurrentProfileColumns(t *testing.T) {
 	st, path := openTemp(t)
 	seedTeam(t, st)
 	for _, col := range []string{
@@ -136,8 +136,8 @@ func TestSchemaV15MigratesToV16ProfileColumns(t *testing.T) {
 		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "16" {
-		t.Fatalf("schema_version=%q, want 16", version)
+	if version != "17" {
+		t.Fatalf("schema_version=%q, want 17", version)
 	}
 	members, err := reopened.ListMembers()
 	if err != nil {
