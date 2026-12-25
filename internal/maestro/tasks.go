@@ -170,12 +170,16 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 		s.alertApprovalNeeded(ctx, created)
 		return created, nil
 	}
-	if mode == task.ModeNamed {
+	if mode == task.ModeNamed && created.State == store.TaskAssigned {
 		if err := s.sendAssign(ctx, created); err != nil {
 			return created, err
 		}
 		return created, nil
 	}
+	// A named task parked by the offer window (state available,
+	// candidates restricted to the member) falls through to the
+	// queue path: DispatchAvailable promotes it when the member's
+	// window opens, and no envelope or accept clock starts early.
 	if _, err := s.DispatchAvailable(ctx); err != nil {
 		return created, err
 	}

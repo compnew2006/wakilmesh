@@ -469,6 +469,27 @@ func occupyingArgs() []any {
 		string(TaskStuck), string(TaskRunning), string(TaskRepair)}
 }
 
+// OfferWindow caps how many assigned-but-unaccepted tasks one
+// member may hold at once (backpressure, owner order 2026-12-26
+// after a 26-task burst to a present member produced 24
+// stuck/accept_timeout tasks). A member agent accepts work
+// sequentially, so offering a burst starts every accept clock at
+// once and the tail times out through no fault of the member —
+// and past the client's own pending cap the envelopes are refused
+// load_cap while the maestro still records them assigned. Excess
+// named work waits in the maestro queue restricted to that member
+// and is promoted by DispatchAvailable as offers are accepted,
+// declined, or resolved. Explicit maestro reassignment is a
+// recorded decision and is not windowed.
+const OfferWindow = 3
+
+func assignedOfferCountTx(tx *sql.Tx, member string) (int, error) {
+	var n int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
+		member, string(TaskAssigned)).Scan(&n)
+	return n, err
+}
+
 func occupyingTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool, error) {
 	var id string
 	err := tx.QueryRow(
@@ -571,6 +592,18 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 	case task.ModeNamed:
 		if _, err := eligibleMemberTx(tx, params.Assignee, params.Sensitivity, true); err != nil {
 			return Task{}, &rejection{err}
+		}
+		offers, err := assignedOfferCountTx(tx, params.Assignee)
+		if err != nil {
+			return Task{}, err
+		}
+		if offers >= OfferWindow {
+			// Backpressure: park in the maestro queue restricted
+			// to the named member; no envelope, no accept clock
+			// until DispatchAvailable promotes it into the window.
+			created.State = TaskAvailable
+			created.Candidates = []string{params.Assignee}
+			break
 		}
 		created.State = TaskAssigned
 		created.Assignee = params.Assignee
@@ -1215,6 +1248,13 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Accept deadlines stagger by queue position: the n-th
+	// assigned-but-unaccepted task of one member (oldest first)
+	// gets (n+1) accept windows from its assignment. A member
+	// accepts sequentially, so a burst offered before the offer
+	// window existed (or by explicit reassignment) must not time
+	// out as a block; the oldest still alerts on the plain window.
+	offerPosition := make(map[string]int)
 	var candidates []StuckCandidate
 	for _, t := range tasks {
 		var lastSeen sql.NullInt64
@@ -1227,7 +1267,10 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 			now.Sub(fromNanos(lastSeen.Int64)) > heartbeatTimeout
 		switch t.State {
 		case TaskAssigned:
-			if t.AssignedAt != nil && now.Sub(*t.AssignedAt) > acceptTimeout {
+			position := offerPosition[t.Assignee]
+			offerPosition[t.Assignee]++
+			if t.AssignedAt != nil &&
+				now.Sub(*t.AssignedAt) > acceptTimeout*time.Duration(position+1) {
 				candidates = append(candidates, StuckCandidate{t, "accept_timeout"})
 			}
 		case TaskRunning, TaskRepair:
@@ -1377,6 +1420,15 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 		}
 		if occupying > 0 {
 			continue
+		}
+		var offers int
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
+			member.Name, string(TaskAssigned)).Scan(&offers); err != nil {
+			return nil, err
+		}
+		if offers >= OfferWindow {
+			continue // offer window full: promotion waits for an accept/decline
 		}
 		eligible = append(eligible, candidate{member.Name, *member.LastSeenAt})
 	}

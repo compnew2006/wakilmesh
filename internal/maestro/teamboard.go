@@ -130,6 +130,14 @@ func BuildTeamBoard(st *store.Store, cfg Config, now time.Time) (teamboard.Board
 	byID := make(map[string]store.Task, len(tasks))
 	for _, t := range tasks {
 		byID[t.ID] = t
+		if t.State == store.TaskAvailable && len(t.Candidates) == 1 {
+			// Offer-window parked work: queued for exactly one
+			// member, so it is that member's visible backlog, not
+			// invisible queue depth.
+			current[t.Candidates[0]] = append(current[t.Candidates[0]],
+				boardTaskRow(t, false, taskStartedAt(t)))
+			continue
+		}
 		if t.Assignee == "" || !currentTaskState(t.State) {
 			continue
 		}
