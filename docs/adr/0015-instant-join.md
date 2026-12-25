@@ -44,3 +44,36 @@ and no manual confirmation step in between.
 - Schema v15 adds `invites.instant` and
   `invites.expected_fingerprint`; older invites default to
   non-instant with no expectation.
+
+## Addendum 2026-12-25 — revoked member rejoin (skill 1.26.1)
+
+Owner order after a live identity loss: a member whose identity was
+revoked (state lost, new identity created) rejoined its mailbox and
+announced a new fingerprint, but the maestro refused the join as
+`revoked` before consuming the instant invite — there was no route
+back under the same name.
+
+Decision: the instant path is also the one route back. A revoked
+member may rejoin under the same name **only** on a live instant
+invite (owner-approved issuance, one-time, short-lived) whose
+recorded expected fingerprint — from the member's own reply in the
+owner's chat, recorded before joining — matches the announcement.
+In the join transaction the keys and fingerprint are replaced,
+roles come from the invite (unlike an ordinary rejoin, which keeps
+the existing roles — a revoked identity's roles are not trusted to
+carry over), revocation is lifted, and confirmation
+is automatic; `member.revoked_rejoined` audits the old and new
+fingerprints, the basis, and how many open tasks the name inherits
+(tasks and review seats are keyed by name, so the new identity
+receives the old one's open work — visible in the audit, never
+silent). The old profile card and live activity
+do not carry over.
+
+Everything else stays refused for a revoked name and consumes
+nothing: an ordinary invite, an instant invite with no recorded
+expectation, or a mismatched fingerprint. Revocation is never
+lifted on the announcement alone, and `RegisterMember` (no invite)
+still refuses a revoked identity outright. Mail sealed to the old
+keys is undecryptable to the new identity and is rejected visibly
+with an ack; the maestro reissues still-valid work sealed to the
+new keys instead of relying on the old envelopes.
