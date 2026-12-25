@@ -59,9 +59,14 @@ invite (owner-approved issuance, one-time, short-lived) whose
 recorded expected fingerprint — from the member's own reply in the
 owner's chat, recorded before joining — matches the announcement.
 In the join transaction the keys and fingerprint are replaced,
-roles come from the invite, revocation is lifted, and confirmation
+roles come from the invite (unlike an ordinary rejoin, which keeps
+the existing roles — a revoked identity's roles are not trusted to
+carry over), revocation is lifted, and confirmation
 is automatic; `member.revoked_rejoined` audits the old and new
-fingerprints and the basis. The old profile card and live activity
+fingerprints, the basis, and how many open tasks the name inherits
+(tasks and review seats are keyed by name, so the new identity
+receives the old one's open work — visible in the audit, never
+silent). The old profile card and live activity
 do not carry over.
 
 Everything else stays refused for a revoked name and consumes

@@ -813,7 +813,11 @@ only; there is no web dashboard.
     a recorded matching expected fingerprint replaces the keys and
     lifts the revocation, auto-confirmed and audited with the old and
     new fingerprints; an ordinary invite, no recorded expectation, or
-    a mismatch stays refused and consumes nothing.
+    a mismatch stays refused and consumes nothing. Refused attempts
+    still count against the hourly join-failure rate limit, so do not
+    retry a revoked join until the instant invite and its recorded
+    expectation are in place — repeated refusals can rate-limit the
+    legitimate rejoin for the rest of the window.
   - *Name / role / capabilities:* chosen by the owner in the roster (name
     `[a-z0-9-]`, role `worker`/`reviewer`, capabilities a comma-separated
     declaration); copied into the filled client prompt and declared at

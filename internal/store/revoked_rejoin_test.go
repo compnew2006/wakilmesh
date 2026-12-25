@@ -50,6 +50,16 @@ func TestRevokedRejoinInstantMatchingFingerprint(t *testing.T) {
 	old := revokedMember(t, st, "reviewer-back", protocol.RoleReviewer)
 	fresh := mustIdentity(t, "reviewer-back", protocol.RoleReviewer)
 	issued := issueInstantInvite(t, st, "reviewer-back", protocol.RoleReviewer, fresh.Fingerprint(), t0)
+	// Open work is keyed by name and inherited by the new identity;
+	// the rejoin audit must say how much came back with the name.
+	if _, err := st.db.Exec(
+		`INSERT INTO tasks (task_id, title, mode, sensitivity, side_effect_class,
+			state, assignee, assign_payload, created_at, updated_at)
+		 VALUES ('inherited-1', 'open work', 'named', 'normal', 'repeatable',
+			'stuck', 'reviewer-back', X'7B7D', ?, ?)`,
+		nanos(t0), nanos(t0)); err != nil {
+		t.Fatal(err)
+	}
 
 	member, err := st.JoinMember(joinPayload(fresh, issued.Secret), t0.Add(time.Minute))
 	if err != nil {
@@ -72,7 +82,7 @@ func TestRevokedRejoinInstantMatchingFingerprint(t *testing.T) {
 		`SELECT detail FROM audit WHERE kind = 'member.revoked_rejoined' AND subject = 'reviewer-back'`).Scan(&detail); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{old.Fingerprint(), fresh.Fingerprint()} {
+	for _, want := range []string{old.Fingerprint(), fresh.Fingerprint(), `"inherited_open_tasks":1`} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("revoked_rejoined audit detail %s missing fingerprint %s", detail, want)
 		}

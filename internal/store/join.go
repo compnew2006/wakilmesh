@@ -239,11 +239,25 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 			return err
 		}
 		if revokedRejoin {
+			// Tasks and review seats are keyed by name, so the new
+			// identity inherits the old one's open work. Record
+			// how much, so a revocation for compromise leaves an
+			// audit trail of what came back with the name; the
+			// maestro reissues still-valid work sealed to the new
+			// keys rather than relying on old envelopes.
+			inherited, err := countTx(tx,
+				`SELECT COUNT(*) FROM tasks
+				 WHERE assignee = ? AND state NOT IN ('accepted', 'cancelled', 'outcome_resolved')`,
+				join.Identity.Member)
+			if err != nil {
+				return err
+			}
 			if _, err := appendAuditTx(tx, "maestro", "member.revoked_rejoined", join.Identity.Member,
 				map[string]any{"old_fingerprint": existing.Fingerprint,
-					"new_fingerprint": fingerprint,
-					"role":            string(join.Identity.Role),
-					"basis":           "instant invite, recorded expected fingerprint matched announcement; revocation lifted, keys replaced"}, now); err != nil {
+					"new_fingerprint":      fingerprint,
+					"role":                 string(join.Identity.Role),
+					"inherited_open_tasks": inherited,
+					"basis":                "instant invite, recorded expected fingerprint matched announcement; revocation lifted, keys replaced"}, now); err != nil {
 				return err
 			}
 		}
