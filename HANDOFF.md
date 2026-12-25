@@ -2,6 +2,38 @@
 
 ## Current status (English summary, 2026-12-25)
 
+- **Revoked-member rejoin (owner order 2026-12-25 23:03 Cairo,
+  skill wakilmesh/1.26.1, ADR-0015 addendum):** instinct-sa lost
+  its old identity, rejoined its mailbox with a new fingerprint
+  recorded `instant-expect`, but the maestro refused the join as
+  `revoked` before consuming the instant invite — no route back
+  under the same name. PR #74 (`45ab61b` + findings fix
+  `ccf52e3`, merged `2145b30`) makes the instant path the one
+  route back: live instant invite + recorded matching expected
+  fingerprint replaces keys/fingerprint, roles from the invite,
+  revocation lifted, auto-confirmed, audited
+  `member.revoked_rejoined` with old/new fingerprints and
+  inherited open-task count; ordinary invite / no expectation /
+  mismatch stays refused and consumes nothing. Independent
+  review instinct781 ACCEPT-WITH-FINDINGS, delta ACCEPT.
+  v1.26.1 released (maestro/client/relay linux/amd64,
+  SHA256SUMS, signed manifest); maestro deployed first
+  (previous binary `bin/maestro.prev-pre-1.26.1-20261225`),
+  relay healthz ok, update broadcast assigned to instinct781
+  and member-b (deadline 2026-12-25T23:18:26Z). instinct-sa's
+  instant invite is still live and unconsumed (expires
+  2026-12-26T20:48:36Z, expected fingerprint = its new one);
+  it must re-run `client join` with the same invite from its
+  own chat — its heartbeats are rejected `revoked_sender`
+  until then. After rejoin: re-run broadcast (assigns its
+  1.26.1 update task), cancel superseded stuck tasks
+  (continuity, owner-confirm-permanent-home, update-1.26.0),
+  resume printflow-review-pr269, open review seats for the
+  awaiting_review queue, and send a receipt-confirmation task.
+  The 9 unacked envelopes sealed to its old keys (5 task.assign,
+  4 escalate) are undecryptable to the new identity and are
+  superseded by that reissue, never resent as-is.
+
 - **Ordinary review fallback (owner decision 2026-12-25,
   ADR-0020):** a task explicitly marked ordinary work
   (`task-assign --ordinary-fallback` or `maestro
