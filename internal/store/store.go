@@ -79,13 +79,21 @@ import (
 // file-import`, which registers a file the maestro already holds
 // locally as a canonical artifact version for file-send. Additive
 // only; no wire or member change.
+// v18 (ordinary review fallback, owner decision 2026-12-25) adds
+// tasks.ordinary_fallback (explicit per-task mark, default off),
+// tasks.awaiting_review_since (when the pending result entered
+// awaiting_review; pre-v18 awaiting rows backfill from
+// updated_at, the documented stand-in), and
+// review_assignments.ordinary_fallback (a seat taken by a
+// non-reviewer under the fallback rule, so the closure record
+// says so). Additive only; no wire or member change.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 17
+const schemaVersion = 18
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -344,7 +352,9 @@ func (s *Store) migrate() error {
 			pause_reason TEXT NOT NULL DEFAULT '',
 			narrowed_scope TEXT NOT NULL DEFAULT '',
 			plan_revision INTEGER NOT NULL DEFAULT 1,
-			closed_at INTEGER)`,
+			closed_at INTEGER,
+			ordinary_fallback INTEGER NOT NULL DEFAULT 0,
+			awaiting_review_since INTEGER)`,
 		`CREATE INDEX IF NOT EXISTS tasks_state
 			ON tasks (state, created_at)`,
 		`CREATE INDEX IF NOT EXISTS tasks_assignee
@@ -525,6 +535,7 @@ func (s *Store) migrate() error {
 			verdict TEXT NOT NULL DEFAULT '',
 			verdict_envelope_id TEXT NOT NULL DEFAULT '',
 			verdict_at INTEGER,
+			ordinary_fallback INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (round_id, reviewer))`,
 		`CREATE TRIGGER IF NOT EXISTS review_rounds_no_delete
 			BEFORE DELETE ON review_rounds
@@ -841,10 +852,26 @@ func (s *Store) migrate() error {
 		{"narrowed_scope", `ALTER TABLE tasks ADD COLUMN narrowed_scope TEXT NOT NULL DEFAULT ''`},
 		{"plan_revision", `ALTER TABLE tasks ADD COLUMN plan_revision INTEGER NOT NULL DEFAULT 1`},
 		{"closed_at", `ALTER TABLE tasks ADD COLUMN closed_at INTEGER`},
+		{"ordinary_fallback", `ALTER TABLE tasks ADD COLUMN ordinary_fallback INTEGER NOT NULL DEFAULT 0`},
+		{"awaiting_review_since", `ALTER TABLE tasks ADD COLUMN awaiting_review_since INTEGER`},
 	} {
 		if err := s.addColumnIfMissing("tasks", col.name, col.ddl); err != nil {
 			return err
 		}
+	}
+	if err := s.addColumnIfMissing("review_assignments", "ordinary_fallback",
+		`ALTER TABLE review_assignments ADD COLUMN ordinary_fallback INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	// v18 backfill: a task already awaiting review entered that
+	// state no later than its last update. updated_at is the
+	// documented stand-in for the missing transition stamp; it
+	// can only make the ordinary-fallback wait longer, never
+	// shorter than the true wait since the last recorded change.
+	if _, err := s.db.Exec(
+		`UPDATE tasks SET awaiting_review_since = updated_at
+		 WHERE awaiting_review_since IS NULL AND state = 'awaiting_review'`); err != nil {
+		return fmt.Errorf("store: migrate awaiting_review_since: %w", err)
 	}
 	for _, col := range []struct{ name, ddl string }{
 		{"instant", `ALTER TABLE invites ADD COLUMN instant INTEGER NOT NULL DEFAULT 0`},

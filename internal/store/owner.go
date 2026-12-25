@@ -1139,7 +1139,7 @@ func widenOpenRoundTx(tx *sql.Tx, t *Task, actor, reason string, now time.Time) 
 	if err != nil {
 		return err
 	}
-	unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+	unconfirmed, err := sensitiveIneligibleSeatsTx(tx, assignments)
 	if err != nil {
 		return err
 	}
@@ -1156,7 +1156,7 @@ func widenOpenRoundTx(tx *sql.Tx, t *Task, actor, reason string, now time.Time) 
 		if _, err := appendAuditTx(tx, actor, "review.verdict_invalidated", t.ID,
 			map[string]any{"round": round.Round, "reviewer": a.Reviewer,
 				"verdict": string(a.Verdict), "envelope_id": a.VerdictEnvelopeID,
-				"reason": "unconfirmed fingerprint after sensitivity raise"}, now); err != nil {
+				"reason": "seat ineligible under sensitive after sensitivity raise (unconfirmed fingerprint or ordinary fallback)"}, now); err != nil {
 			return err
 		}
 	}
@@ -1178,7 +1178,7 @@ func widenOpenRoundTx(tx *sql.Tx, t *Task, actor, reason string, now time.Time) 
 		if _, err := appendAuditTx(tx, actor, "review.round_reopened", t.ID,
 			map[string]any{"round": round.Round, "from_state": fromState,
 				"unconfirmed_seats": strings.Join(unconfirmed, ","),
-				"reason":            "unconfirmed fingerprint after sensitivity raise"}, now); err != nil {
+				"reason":            "seat ineligible under sensitive after sensitivity raise (unconfirmed fingerprint or ordinary fallback)"}, now); err != nil {
 			return err
 		}
 	} else if round.Required != required || round.Sensitivity != task.SensitivitySensitive {

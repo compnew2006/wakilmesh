@@ -2,6 +2,27 @@
 
 ## Current status (English summary, 2026-12-25)
 
+- **Ordinary review fallback (owner decision 2026-12-25,
+  ADR-0020):** a task explicitly marked ordinary work
+  (`task-assign --ordinary-fallback` or `maestro
+  task-ordinary-fallback --task <id> --enable|--disable
+  --reason …`, actor + reason audited; sensitivity `normal`
+  only, never code review, never guessed from a title) may be
+  reviewed by a present (seen ≤15m), unoccupied worker once
+  its result has waited 2h in `awaiting_review`
+  (`tasks.awaiting_review_since`, pre-v18 rows backfill from
+  `updated_at`). Qualified reviewers stay eligible immediately
+  and auto-select first; no self-review; one fallback seat at
+  a time; unmarked/large/sensitive keep the reviewer-only
+  rule, and a sensitivity raise invalidates a fallback seat
+  like an unconfirmed one. The seat records
+  `review_assignments.ordinary_fallback` and the closure
+  record/alert says "closed without a qualified reviewer
+  (ordinary fallback)". Schema v18, additive, maestro-side
+  only; no wire/member/skill change. Marking the live queue's
+  ordinary tasks is a post-merge/deploy operator act, not
+  part of this change.
+
 - **Maestro local file import (owner order 2026-12-25):** new
   `maestro file-import --artifact --path --reason
   --idempotency-key [--name] [--actor maestro|owner]` registers a

@@ -331,7 +331,7 @@ func TestReviewSeatReplacementAndBusyReviewer(t *testing.T) {
 	if out, err := st.RecordAccept("task-2", "reviewer-a", true, "", "env-acc2", t0); err != nil || !out.Accepted {
 		t.Fatalf("reviewer accept own task = %+v err=%v", out, err)
 	}
-	eligible, err := st.EligibleReviewers("task-1")
+	eligible, err := st.EligibleReviewers("task-1", t0)
 	if err != nil {
 		t.Fatal(err)
 	}

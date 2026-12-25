@@ -139,3 +139,66 @@ func TestEffectsFreezeCLI(t *testing.T) {
 		t.Fatalf("freezes after unfreeze = %s", out)
 	}
 }
+
+// Ordinary fallback CLI (owner decision 2026-12-25): mark at
+// assign, mark/unmark an existing task with a recorded reason,
+// and the mark shows in task-show.
+func TestTaskOrdinaryFallbackCLI(t *testing.T) {
+	c := newCLI(t)
+	c.init()
+	st, err := store.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := protocol.GenerateIdentity("worker-a", protocol.RoleWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterMember(id.Public(), "skill-1", nil, "owner", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConfirmFingerprint("worker-a", id.Fingerprint(), "owner", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	assign := func(taskID string, extra ...string) string {
+		args := []string{"task-assign", "--db", c.db, "--identity", c.ident,
+			"--task-id", taskID, "--member", "worker-a",
+			"--title", "Transcribe", "--goal", "transcript",
+			"--scope-of-work", "voice file", "--deliverable", "text",
+			"--classification-reason", "ordinary customer work"}
+		return c.mustRun(append(args, extra...)...)
+	}
+	out := assign("task-ord", "--ordinary-fallback")
+	if !strings.Contains(out, "ordinary_fallback=true") {
+		t.Fatalf("assign --ordinary-fallback output: %s", out)
+	}
+	out = assign("task-plain")
+	if strings.Contains(out, "ordinary_fallback=true") {
+		t.Fatalf("plain assign output carries the mark: %s", out)
+	}
+	out = c.mustRun("task-ordinary-fallback", "--db", c.db,
+		"--task", "task-plain", "--enable", "--actor", "owner",
+		"--reason", "customer analysis, ordinary work")
+	if !strings.Contains(out, "ordinary_fallback=true") {
+		t.Fatalf("mark output: %s", out)
+	}
+	out = c.mustRun("task-show", "--db", c.db, "--task", "task-plain")
+	if !strings.Contains(out, "ordinary_fallback=true") {
+		t.Fatalf("task-show output: %s", out)
+	}
+	out = c.mustRun("task-ordinary-fallback", "--db", c.db,
+		"--task", "task-plain", "--disable", "--reason", "not ordinary")
+	if strings.Contains(out, "ordinary_fallback=true") {
+		t.Fatalf("unmark output still marked: %s", out)
+	}
+	if code := c.run("task-ordinary-fallback", "--db", c.db,
+		"--task", "task-plain", "--enable"); code == 0 {
+		t.Fatal("mark without --reason accepted")
+	}
+	if code := c.run("task-ordinary-fallback", "--db", c.db,
+		"--task", "task-plain", "--enable", "--disable", "--reason", "x"); code == 0 {
+		t.Fatal("mark with both --enable and --disable accepted")
+	}
+}

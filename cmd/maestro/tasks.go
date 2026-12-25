@@ -64,6 +64,13 @@ func printTask(c *cliEnv, t store.Task) {
 	if t.NarrowedScope != "" {
 		fmt.Fprintf(c.stdout, " narrowed_scope=%q", t.NarrowedScope)
 	}
+	if t.OrdinaryFallback {
+		fmt.Fprintf(c.stdout, " ordinary_fallback=true")
+	}
+	if t.AwaitingReviewSince != nil {
+		fmt.Fprintf(c.stdout, " awaiting_review_since=%s",
+			t.AwaitingReviewSince.Format(time.RFC3339))
+	}
 	fmt.Fprintln(c.stdout)
 }
 
@@ -84,6 +91,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	classification := fs.String("classification-reason", "", "why this classification (required, recorded)")
 	sensitiveActions := fs.String("sensitive-actions", "", "comma-separated approved-list actions: money,secrets_permissions,irreversible_delete_overwrite,external_send_publish,production_settings_deploy,disclosure_legal_commitment,never_auto_retry_unresolved")
 	sideEffect := fs.String("side-effect", "repeatable", "repeatable|idempotent-keyed|never-auto-retry")
+	ordinaryFallback := fs.Bool("ordinary-fallback", false, "mark as ordinary work (transcription/customer analysis, never code review): after 2h awaiting review a present unoccupied worker may review it (sensitivity normal only)")
 	deadline := fs.String("deadline", "", "optional RFC3339 deadline")
 	contextHandle := fs.String("context-handle", "", "contract context handle (default: ctx-<task-id>)")
 	fileScope := fs.String("file-scope", "", "contract file scope, comma-separated (default: scope_of_work)")
@@ -153,6 +161,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	defer st.Close()
 	created, err := svc.AssignTask(c.ctx, maestro.AssignTaskParams{
 		TaskID: *taskID, Member: *member, Candidates: candidateList,
+		OrdinaryFallback: *ordinaryFallback,
 		Assign: task.Assign{
 			Title: *title, Goal: *goal, ScopeOfWork: *scopeOfWork,
 			Sensitivity:          task.Sensitivity(*sensitivity),
@@ -282,9 +291,17 @@ func (c *cliEnv) cmdTaskShow(args []string) error {
 			fmt.Fprintf(c.stdout, " decided_by=%s decision=%s",
 				detail.Round.DecidedBy, detail.Round.Decision)
 		}
+		if detail.HasOrdinaryFallbackSeat() {
+			fmt.Fprintf(c.stdout, " ordinary_fallback=true note=%q",
+				store.OrdinaryFallbackClosureNote)
+		}
 		fmt.Fprintln(c.stdout)
 		for _, seat := range detail.Assignments {
-			fmt.Fprintf(c.stdout, "  reviewer=%s verdict=%s\n", seat.Reviewer, seat.Verdict)
+			fmt.Fprintf(c.stdout, "  reviewer=%s verdict=%s", seat.Reviewer, seat.Verdict)
+			if seat.OrdinaryFallback {
+				fmt.Fprintf(c.stdout, " ordinary_fallback=true")
+			}
+			fmt.Fprintln(c.stdout)
 		}
 	}
 	approvals, err := st.ListApprovals("")
@@ -441,10 +458,52 @@ func (c *cliEnv) cmdReviewOpen(args []string) error {
 	names := make([]string, len(detail.Assignments))
 	for i, seat := range detail.Assignments {
 		names[i] = seat.Reviewer
+		if seat.OrdinaryFallback {
+			names[i] += "(ordinary-fallback)"
+		}
 	}
-	fmt.Fprintf(c.stdout, "task %s review round=%d state=%s required=%d reviewers=%s result=%s\n",
+	fmt.Fprintf(c.stdout, "task %s review round=%d state=%s required=%d reviewers=%s result=%s",
 		detail.Round.TaskID, detail.Round.Round, detail.Round.State,
 		detail.Round.Required, strings.Join(names, ","), detail.Round.ResultEnvelopeID)
+	if detail.HasOrdinaryFallbackSeat() {
+		fmt.Fprintf(c.stdout, " note=%q", store.OrdinaryFallbackClosureNote)
+	}
+	fmt.Fprintln(c.stdout)
+	return nil
+}
+
+// cmdTaskOrdinaryFallback marks/unmarks one task as ordinary
+// work for the fallback review rule (owner decision
+// 2026-12-25): explicit per task, actor + reason recorded in
+// the audit log. Marking a non-normal or closed task is
+// refused by the store.
+func (c *cliEnv) cmdTaskOrdinaryFallback(args []string) error {
+	fs := c.flags("task-ordinary-fallback")
+	dbPath := c.dbFlag(fs)
+	taskID := fs.String("task", "", "task id")
+	enable := fs.Bool("enable", false, "mark as ordinary work (fallback review after 2h awaiting review)")
+	disable := fs.Bool("disable", false, "withdraw the ordinary mark")
+	actor := fs.String("actor", "maestro", "who marks it (recorded)")
+	reason := fs.String("reason", "", "why this is ordinary work / why the mark is withdrawn (recorded, required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *taskID == "" {
+		return fmt.Errorf("--task is required")
+	}
+	if *enable == *disable {
+		return fmt.Errorf("exactly one of --enable or --disable is required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	updated, err := st.SetOrdinaryFallback(*taskID, *enable, *actor, *reason, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	printTask(c, updated)
 	return nil
 }
 

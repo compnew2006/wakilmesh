@@ -79,11 +79,14 @@ type EvidenceExport struct {
 		Required         int    `json:"required"`
 		Decision         string `json:"decision,omitempty"`
 		DecidedBy        string `json:"decided_by,omitempty"`
+		OrdinaryFallback bool   `json:"ordinary_fallback,omitempty"`
+		Note             string `json:"note,omitempty"`
 		Seats            []struct {
 			Reviewer          string     `json:"reviewer"`
 			Verdict           string     `json:"verdict,omitempty"`
 			VerdictEnvelopeID string     `json:"verdict_envelope_id,omitempty"`
 			VerdictAt         *time.Time `json:"verdict_at,omitempty"`
+			OrdinaryFallback  bool       `json:"ordinary_fallback,omitempty"`
 		} `json:"seats"`
 	} `json:"reviews"`
 	Effects []struct {
@@ -340,17 +343,22 @@ func (s *Service) ExportEvidence(taskID string, includeArtifactContent bool) (Ev
 			Required         int    `json:"required"`
 			Decision         string `json:"decision,omitempty"`
 			DecidedBy        string `json:"decided_by,omitempty"`
+			OrdinaryFallback bool   `json:"ordinary_fallback,omitempty"`
+			Note             string `json:"note,omitempty"`
 			Seats            []struct {
 				Reviewer          string     `json:"reviewer"`
 				Verdict           string     `json:"verdict,omitempty"`
 				VerdictEnvelopeID string     `json:"verdict_envelope_id,omitempty"`
 				VerdictAt         *time.Time `json:"verdict_at,omitempty"`
+				OrdinaryFallback  bool       `json:"ordinary_fallback,omitempty"`
 			} `json:"seats"`
 		}{
 			Round: detail.Round.Round, State: detail.Round.State,
 			ResultEnvelopeID: detail.Round.ResultEnvelopeID,
 			Executor:         detail.Round.Executor, Required: detail.Round.Required,
 			Decision: string(detail.Round.Decision), DecidedBy: detail.Round.DecidedBy,
+			OrdinaryFallback: detail.HasOrdinaryFallbackSeat(),
+			Note:             detail.OrdinaryFallbackNote(),
 		}
 		for _, seat := range detail.Assignments {
 			round.Seats = append(round.Seats, struct {
@@ -358,7 +366,8 @@ func (s *Service) ExportEvidence(taskID string, includeArtifactContent bool) (Ev
 				Verdict           string     `json:"verdict,omitempty"`
 				VerdictEnvelopeID string     `json:"verdict_envelope_id,omitempty"`
 				VerdictAt         *time.Time `json:"verdict_at,omitempty"`
-			}{seat.Reviewer, string(seat.Verdict), seat.VerdictEnvelopeID, seat.VerdictAt})
+				OrdinaryFallback  bool       `json:"ordinary_fallback,omitempty"`
+			}{seat.Reviewer, string(seat.Verdict), seat.VerdictEnvelopeID, seat.VerdictAt, seat.OrdinaryFallback})
 		}
 		out.Reviews = append(out.Reviews, round)
 	}
