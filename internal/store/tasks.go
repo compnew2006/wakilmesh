@@ -469,6 +469,27 @@ func occupyingArgs() []any {
 		string(TaskStuck), string(TaskRunning), string(TaskRepair)}
 }
 
+// OfferWindow caps how many assigned-but-unaccepted tasks one
+// member may hold at once (backpressure, owner order 2026-12-26
+// after a 26-task burst to a present member produced 24
+// stuck/accept_timeout tasks). A member agent accepts work
+// sequentially, so offering a burst starts every accept clock at
+// once and the tail times out through no fault of the member —
+// and past the client's own pending cap the envelopes are refused
+// load_cap while the maestro still records them assigned. Excess
+// named work waits in the maestro queue restricted to that member
+// and is promoted by DispatchAvailable as offers are accepted,
+// declined, or resolved. Explicit maestro reassignment is a
+// recorded decision and is not windowed.
+const OfferWindow = 3
+
+func assignedOfferCountTx(tx *sql.Tx, member string) (int, error) {
+	var n int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
+		member, string(TaskAssigned)).Scan(&n)
+	return n, err
+}
+
 func occupyingTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool, error) {
 	var id string
 	err := tx.QueryRow(
@@ -571,6 +592,18 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 	case task.ModeNamed:
 		if _, err := eligibleMemberTx(tx, params.Assignee, params.Sensitivity, true); err != nil {
 			return Task{}, &rejection{err}
+		}
+		offers, err := assignedOfferCountTx(tx, params.Assignee)
+		if err != nil {
+			return Task{}, err
+		}
+		if offers >= OfferWindow {
+			// Backpressure: park in the maestro queue restricted
+			// to the named member; no envelope, no accept clock
+			// until DispatchAvailable promotes it into the window.
+			created.State = TaskAvailable
+			created.Candidates = []string{params.Assignee}
+			break
 		}
 		created.State = TaskAssigned
 		created.Assignee = params.Assignee
@@ -1215,6 +1248,13 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Accept deadlines stagger by queue position: the n-th
+	// assigned-but-unaccepted task of one member (oldest first)
+	// gets (n+1) accept windows from its assignment. A member
+	// accepts sequentially, so a burst offered before the offer
+	// window existed (or by explicit reassignment) must not time
+	// out as a block; the oldest still alerts on the plain window.
+	offerPosition := make(map[string]int)
 	var candidates []StuckCandidate
 	for _, t := range tasks {
 		var lastSeen sql.NullInt64
@@ -1227,7 +1267,10 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 			now.Sub(fromNanos(lastSeen.Int64)) > heartbeatTimeout
 		switch t.State {
 		case TaskAssigned:
-			if t.AssignedAt != nil && now.Sub(*t.AssignedAt) > acceptTimeout {
+			position := offerPosition[t.Assignee]
+			offerPosition[t.Assignee]++
+			if t.AssignedAt != nil &&
+				now.Sub(*t.AssignedAt) > acceptTimeout*time.Duration(position+1) {
 				candidates = append(candidates, StuckCandidate{t, "accept_timeout"})
 			}
 		case TaskRunning, TaskRepair:
@@ -1378,6 +1421,15 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 		if occupying > 0 {
 			continue
 		}
+		var offers int
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
+			member.Name, string(TaskAssigned)).Scan(&offers); err != nil {
+			return nil, err
+		}
+		if offers >= OfferWindow {
+			continue // offer window full: promotion waits for an accept/decline
+		}
 		eligible = append(eligible, candidate{member.Name, *member.LastSeenAt})
 	}
 	sort.Slice(eligible, func(i, j int) bool {
@@ -1391,6 +1443,161 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 		names[i] = c.name
 	}
 	return names, nil
+}
+
+// AutoReassignCandidate is one unaccepted task past the owner's
+// one-hour no-reply rule (2026-12-26: «اللي الرد بتاعه يتأخر
+// ساعه اسند المهمة لغيره») with the eligible alternate chosen
+// for it, or Alternate empty when nobody qualifies right now.
+type AutoReassignCandidate struct {
+	Task      Task
+	Alternate string
+}
+
+// AutoReassignCandidates lists tasks assigned (or stuck from
+// assigned) and still unaccepted after `after` with no reply,
+// oldest first, each with the best eligible alternate: same role
+// as the current assignee (review work stays with reviewers, work
+// with workers), present within seenWithin, unrevoked, not the
+// assignee, never a past assignee or excluded member (no
+// ping-pong), not occupied by a running task, and with offer
+// window room. Unaccepted only: no execution ever started, so
+// moving the task cannot duplicate work. Running/repair tasks
+// are never auto-reassigned. maxAttempts caps the loop: a task
+// already at the cap is returned with no alternate so the caller
+// escalates instead of cycling forever.
+func (s *Store) AutoReassignCandidates(now time.Time, after, seenWithin time.Duration, maxAttempts int) ([]AutoReassignCandidate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT `+taskColumns+` FROM tasks
+		 WHERE state IN (?, ?)
+		   AND owner_approval_state != ?
+		 ORDER BY assigned_at, created_at, task_id`,
+		string(TaskAssigned), string(TaskStuck), string(task.OwnerApprovalPending))
+	if err != nil {
+		return nil, err
+	}
+	var tasks []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		// The hour runs from assignment with no acceptance, or
+		// from the last substantive progress once accepted.
+		// Heartbeat and assigned/stuck/resume churn never reset
+		// it. Accepted work moves only when stuck and its side
+		// effects are repeatable or idempotency-keyed; a
+		// never-auto-retry attempt is never auto-reassigned.
+		since := t.AssignedAt
+		if t.AcceptedAt != nil {
+			if t.State != TaskStuck ||
+				t.SideEffectClass == task.SideEffectNeverAutoRetry {
+				continue
+			}
+			since = t.AcceptedAt
+			if t.LastProgressAt != nil {
+				since = t.LastProgressAt
+			}
+		}
+		if since == nil || now.Sub(*since) <= after {
+			continue
+		}
+		tasks = append(tasks, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	memberRows, err := s.db.Query(`SELECT ` + memberColumns + ` FROM members ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var members []Member
+	for memberRows.Next() {
+		m, err := scanMember(memberRows)
+		if err != nil {
+			memberRows.Close()
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	memberRows.Close()
+	if err := memberRows.Err(); err != nil {
+		return nil, err
+	}
+	roleOf := make(map[string]protocol.Role, len(members))
+	for _, m := range members {
+		roleOf[m.Name] = m.CurrentRole
+	}
+	// Offer counts include moves chosen earlier in this pass, so a
+	// burst of stale tasks cannot flood one alternate past the
+	// offer window in a single sweep.
+	offers := make(map[string]int)
+	offerCount := func(name string) (int, error) {
+		if n, ok := offers[name]; ok {
+			return n, nil
+		}
+		var n int
+		err := s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
+			name, string(TaskAssigned)).Scan(&n)
+		offers[name] = n
+		return n, err
+	}
+	var out []AutoReassignCandidate
+	for _, t := range tasks {
+		candidate := AutoReassignCandidate{Task: t}
+		if maxAttempts > 0 && t.Attempt > maxAttempts {
+			out = append(out, candidate) // cap reached: escalate
+			continue
+		}
+		role, ok := roleOf[t.Assignee]
+		if !ok {
+			out = append(out, candidate)
+			continue
+		}
+		bestOffers := OfferWindow
+		for _, m := range members {
+			if m.Name == t.Assignee || m.Revoked || m.CurrentRole != role ||
+				m.CurrentRole == protocol.RoleMaestro {
+				continue
+			}
+			if containsName(t.PastAssignees, m.Name) || containsName(t.Excluded, m.Name) {
+				continue
+			}
+			if m.LastSeenAt == nil || now.Sub(*m.LastSeenAt) > seenWithin {
+				continue
+			}
+			if t.Sensitivity == task.SensitivitySensitive &&
+				(!m.Confirmed || !protocol.SkillAllowsSensitive(m.SkillVersion)) {
+				continue
+			}
+			var occupying int
+			if err := s.db.QueryRow(
+				`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND `+occupyingPredicate,
+				append([]any{m.Name}, occupyingArgs()...)...).Scan(&occupying); err != nil {
+				return nil, err
+			}
+			if occupying > 0 {
+				continue
+			}
+			n, err := offerCount(m.Name)
+			if err != nil {
+				return nil, err
+			}
+			if n < bestOffers {
+				bestOffers = n
+				candidate.Alternate = m.Name
+			}
+		}
+		if candidate.Alternate != "" {
+			offers[candidate.Alternate]++
+		}
+		out = append(out, candidate)
+	}
+	return out, nil
 }
 
 // ReassignTask moves a task to a member: dispatch from the
@@ -1505,8 +1712,10 @@ func (s *Store) DispatchTask(taskID, member string, now time.Time) (Task, bool, 
 	return updated, changed, err
 }
 
-// ResumeTask returns a stuck task to its pre-stuck state with the
-// relevant clock reset — the maestro checked, the member is on it.
+// ResumeTask returns a stuck task to its pre-stuck state. The
+// assignment/progress clocks are NOT reset: resume churn must not
+// restart the owner's one-hour no-reply reassignment rule
+// (2026-12-26); only acceptance or substantive progress does.
 // Resuming into running does not accept while another task occupies the
 // member, so resume can never create a second occupying task.
 func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, error) {
@@ -1546,13 +1755,7 @@ func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, e
 					ErrTaskTransition, taskID, t.Assignee, busyID)}
 			}
 		}
-		nowUTC := now.UTC()
 		t.State = t.StuckFrom
-		if t.State == TaskAssigned {
-			t.AssignedAt = &nowUTC
-		} else {
-			t.LastProgressAt = &nowUTC
-		}
 		t.StuckAt = nil
 		t.StuckReason = ""
 		t.StuckFrom = ""

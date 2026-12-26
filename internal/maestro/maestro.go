@@ -71,7 +71,12 @@ type Config struct {
 	// Task lifecycle timeouts (Task 7): assigned-unaccepted,
 	// progress silence, heartbeat silence, and how recently a
 	// member must have been seen to receive available-queue work.
-	TaskAcceptTimeout       time.Duration
+	TaskAcceptTimeout time.Duration
+	// TaskAutoReassignAfter is the owner's one-hour no-reply rule
+	// (2026-12-26): a task unaccepted, or accepted with no
+	// substantive progress, for longer than this is automatically
+	// reassigned to another eligible member with capacity.
+	TaskAutoReassignAfter   time.Duration
 	TaskProgressTimeout     time.Duration
 	TaskHeartbeatTimeout    time.Duration
 	TaskAvailableSeenWithin time.Duration
@@ -114,6 +119,9 @@ func (c *Config) defaults() {
 	}
 	if c.TaskAcceptTimeout <= 0 {
 		c.TaskAcceptTimeout = 15 * time.Minute
+	}
+	if c.TaskAutoReassignAfter <= 0 {
+		c.TaskAutoReassignAfter = time.Hour
 	}
 	if c.TaskProgressTimeout <= 0 {
 		c.TaskProgressTimeout = 30 * time.Minute
