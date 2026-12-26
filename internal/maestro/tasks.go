@@ -398,7 +398,56 @@ func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 			s.alertApprovalNeeded(ctx, updated)
 		}
 	}
+	s.autoReassignStale(ctx)
 	return escalated, nil
+}
+
+// maxAutoReassignAttempts caps automatic reassignment: attempt 1
+// is the original assignment, so two automatic moves (attempts 2
+// and 3) are allowed before the task escalates to the owner
+// instead of cycling between members forever.
+const maxAutoReassignAttempts = 3
+
+// autoReassignStale applies the owner's one-hour no-reply rule
+// (2026-12-26): a task unaccepted for over an hour, or accepted
+// with no substantive progress for over an hour, moves to another
+// eligible member with capacity — same role, present, not
+// occupied, offer window not full, never a past assignee. The
+// previous assignee is told to stop and a late result is logged,
+// never substituted, so execution cannot duplicate. Release
+// update tasks are member-specific and never move. When nobody
+// qualifies or the attempt cap is reached, an alert escalates to
+// the owner instead of silent waiting.
+func (s *Service) autoReassignStale(ctx context.Context) {
+	candidates, err := s.store.AutoReassignCandidates(s.now(),
+		s.cfg.TaskAutoReassignAfter, s.cfg.TaskAvailableSeenWithin,
+		maxAutoReassignAttempts)
+	if err != nil {
+		s.cfg.Logger.Error("auto-reassign candidates", "error", err)
+		return
+	}
+	for _, candidate := range candidates {
+		t := candidate.Task
+		if _, _, isRelease := parseReleaseUpdateTaskID(t.ID); isRelease {
+			continue
+		}
+		if candidate.Alternate == "" {
+			s.raiseAlert(ctx, "task_reassign_escalated", t.Assignee,
+				fmt.Sprintf("task %s (%s) has had no acceptance or substantive progress for over %s with %s and no eligible alternate with capacity; owner decision needed",
+					t.ID, t.Title, s.cfg.TaskAutoReassignAfter, t.Assignee))
+			continue
+		}
+		reason := fmt.Sprintf("auto-reassign: no acceptance or substantive progress for over %s (owner one-hour rule 2026-12-26)",
+			s.cfg.TaskAutoReassignAfter)
+		if _, err := s.ReassignTask(ctx, t.ID, candidate.Alternate, reason); err != nil {
+			s.cfg.Logger.Error("auto-reassign", "task", t.ID,
+				"to", candidate.Alternate, "error", err)
+			continue
+		}
+		s.raiseAlert(ctx, "task_auto_reassigned", candidate.Alternate,
+			fmt.Sprintf("task %s (%s) auto-reassigned from %s to %s: no reply for over %s",
+				t.ID, t.Title, t.Assignee, candidate.Alternate, s.cfg.TaskAutoReassignAfter))
+	}
 }
 
 // ReassignTask moves a task to another member after decline or
