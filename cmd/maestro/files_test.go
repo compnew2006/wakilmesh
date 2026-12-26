@@ -90,3 +90,105 @@ func TestFileImportCommand(t *testing.T) {
 		}
 	}
 }
+
+// Gap 2 (PR #72 review): the credential/excluded name rules ran
+// only on the display name (--name), so a local credential file
+// imported under an innocent display name slipped through. The
+// real source basename must pass the same rules.
+func TestFileImportRefusesCredentialSourceName(t *testing.T) {
+	c := newCLI(t)
+	for i, srcName := range []string{
+		".env", ".env.local", "id_rsa", "id_ed25519.bak",
+		"credentials", "credentials.txt", ".netrc",
+		"server.key", "run.sh", "my-secret-notes.txt",
+	} {
+		src := filepath.Join(c.dir, srcName)
+		if err := os.WriteFile(src, []byte("synthetic, not a real secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code := c.run("file-import", "--db", c.db,
+			"--artifact", "cred-src-"+string(rune('a'+i)),
+			"--name", "note.mp3", "--path", src,
+			"--reason", "rename bypass attempt",
+			"--idempotency-key", "imp-cred-"+string(rune('a'+i)))
+		if code == 0 {
+			t.Errorf("source %q imported under display name note.mp3, want refusal", srcName)
+		}
+	}
+	out := c.mustRun("file-list", "--db", c.db)
+	if strings.Contains(out, "cred-src-") {
+		t.Fatalf("credential-source import in registry: %s", out)
+	}
+	// A public key is not secret material and stays importable
+	// under its own name.
+	pub := filepath.Join(c.dir, "id_rsa.pub")
+	if err := os.WriteFile(pub, []byte("ssh-rsa AAAAsynthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = c.mustRun("file-import", "--db", c.db, "--artifact", "pub-1",
+		"--path", pub, "--reason", "public key",
+		"--idempotency-key", "imp-pub")
+	if !strings.Contains(out, "imported canonical") {
+		t.Fatalf("public key import output: %s", out)
+	}
+}
+
+// Gap 1 (PR #72 review): symlink refusal was Lstat-then-Open on
+// the path, so swapping the path for a symlink between the two
+// calls was followed. The open itself must refuse symlinks
+// (O_NOFOLLOW) and the regular-file check must run on the opened
+// handle (fstat), so there is no check/use gap on the path.
+func TestOpenImportSourceRefusesSymlinkAndNonRegular(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "note.mp3")
+	if err := os.WriteFile(real, []byte("synthetic audio bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.mp3")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if f, err := openImportSource(link); err == nil {
+		f.Close()
+		t.Fatal("openImportSource followed a symlink, want refusal at open")
+	}
+	// A directory is not a regular file on the opened handle.
+	if f, err := openImportSource(dir); err == nil {
+		f.Close()
+		t.Fatal("openImportSource accepted a directory, want refusal")
+	}
+	// The real file opens and fstat on the handle says regular.
+	f, err := openImportSource(real)
+	if err != nil {
+		t.Fatalf("openImportSource(real): %v", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("handle stat: %v mode=%v", err, info.Mode())
+	}
+}
+
+// A symlink with an innocent name pointing at a credential
+// file is refused twice over: the resolved source basename
+// fails the name rules and the open itself refuses links.
+func TestFileImportRefusesSymlinkToCredentialFile(t *testing.T) {
+	c := newCLI(t)
+	cred := filepath.Join(c.dir, ".env")
+	if err := os.WriteFile(cred, []byte("synthetic, not a real secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(c.dir, "note.mp3")
+	if err := os.Symlink(cred, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if code := c.run("file-import", "--db", c.db, "--artifact", "cred-link",
+		"--path", link, "--reason", "link bypass attempt",
+		"--idempotency-key", "imp-cred-link"); code == 0 {
+		t.Fatalf("symlink to .env imported: %s", c.stdout.String())
+	}
+	out := c.mustRun("file-list", "--db", c.db)
+	if strings.Contains(out, "cred-link") {
+		t.Fatalf("refused import in registry: %s", out)
+	}
+}
