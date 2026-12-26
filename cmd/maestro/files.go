@@ -161,6 +161,32 @@ func (c *cliEnv) cmdFileSend(args []string) error {
 	return nil
 }
 
+// openImportSource opens the import source refusing symlinks
+// at open time and proves regular-file-ness on the opened
+// handle (fstat), never on the path: a path swapped between a
+// stat and an open cannot redirect the import (PR #72 review).
+func openImportSource(path string) (*os.File, error) {
+	f, err := openNoFollow(path)
+	if err != nil {
+		// Message only (the refusal already happened at open):
+		// name the symlink plainly instead of a bare ELOOP.
+		if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; import the real file path", path)
+		}
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
+}
+
 // cmdFileImport reads a local file (regular file only, no symlink
 // following, transfer cap enforced before and during the read)
 // and registers it as a canonical artifact version. Nothing is
@@ -183,25 +209,35 @@ func (c *cliEnv) cmdFileImport(args []string) error {
 	if *actor != "maestro" && *actor != "owner" {
 		return fmt.Errorf("--actor must be maestro or owner")
 	}
-	info, err := os.Lstat(*path)
+	// The credential/excluded name rules bind the real source
+	// file, not just the display name: importing a local .env
+	// or id_rsa under --name note.mp3 is the same material
+	// travelling (PR #72 review). Check the basename as given
+	// and, when it resolves differently, the resolved target's
+	// basename too. Parent directory names are not checked.
+	if err := files.ValidateName(filepath.Base(*path)); err != nil {
+		return fmt.Errorf("source file name refused: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(*path); err == nil {
+		if base := filepath.Base(resolved); base != filepath.Base(*path) {
+			if err := files.ValidateName(base); err != nil {
+				return fmt.Errorf("source file name refused: %w", err)
+			}
+		}
+	}
+	f, err := openImportSource(*path)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s is a symlink; import the real file path", *path)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", *path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
 	}
 	if info.Size() > files.MaxTransferBytes {
 		return fmt.Errorf("%s is %d bytes, over the %d transfer cap; reference mode is for member uploads, an oversize local file moves over the owner's channel",
 			*path, info.Size(), files.MaxTransferBytes)
 	}
-	f, err := os.Open(*path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	// Cap the read itself, not just the stat: a file growing
 	// between stat and read must not slip past the limit.
 	data, err := io.ReadAll(io.LimitReader(f, files.MaxTransferBytes+1))
