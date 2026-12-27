@@ -2,6 +2,22 @@
 
 ## Current status (English summary, 2026-12-28)
 
+- **Publishing & discovery (owner order 2026-12-28 01:31 Cairo):**
+  PR #81 merged (`364e455`) after independent review (repair:
+  `docs/.nojekyll`, precise wake wording) and green CI. Landing
+  page `docs/index.html` live on GitHub Pages
+  (https://compnew2006.github.io/wakilmesh/, main:/docs, verified
+  200), demo GIF `assets/demo.gif` from a real local run with demo
+  data only (join/presence/assign/team board), README CI + release
+  badges and website link, `.github/workflows/ci.yml` (go
+  build/vet/test/gofmt, MCP module, mailbox Worker tests) green on
+  main. Repo homepage set to the Pages site, description
+  shortened, topics refreshed (ai-agent-team, task-orchestration,
+  wake-on-message in; cloudflare-workers, arabic,
+  prompt-optimization out). No LICENSE file exists yet — adding
+  one (e.g. MIT) is an owner decision, not taken here. Skill
+  1.26.2 release decision still open.
+
 - **Merge-all (owner order 2026-12-28 01:09 Cairo):** open PRs
   #76 (client rejoin after refused join, skill 1.26.2) and #79
   (file-import hardening) merged to main after independent
