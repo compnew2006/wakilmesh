@@ -1,6 +1,23 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-25)
+## Current status (English summary, 2026-12-28)
+
+- **Merge-all (owner order 2026-12-28 01:09 Cairo):** open PRs
+  #76 (client rejoin after refused join, skill 1.26.2) and #79
+  (file-import hardening) merged to main after independent
+  review; #79 review found credential-name bypasses
+  (`prod.env`, `.git-credentials`, space-suffix copies),
+  resolved-path parent-directory gaps and Windows ADS names —
+  fixed in `cbbcb0f` with tests before merge. All merged remote
+  branches deleted; main is the only remote branch, zero open
+  PRs, full test suite green on main. No release published in
+  this merge round; skill 1.26.2 in code awaits a release +
+  signed manifest + broadcast decision. Local-only backup
+  branches (`backup/dspy-pre-rebase-248a5fe`,
+  `backup/presence-pre-rebase-3a6dd24`) and the old dirty
+  `feat/member-rename` worktree were left untouched.
+
+## Previous status (2026-12-25)
 
 - **Revoked-member rejoin (owner order 2026-12-25 23:03 Cairo,
   skill wakilmesh/1.26.1, ADR-0015 addendum):** instinct-sa lost
