@@ -156,45 +156,77 @@ var excludedExts = map[string]bool{
 	".zsh": true, ".jar": true, ".class": true, ".appimage": true,
 	".pem": true, ".key": true, ".p12": true, ".pfx": true,
 	".keystore": true, ".kdbx": true,
+	// .env as an extension is the same material as the dotfile:
+	// prod.env, staging.env.txt (PR #79 review).
+	".env": true, ".envrc": true,
 }
 
-// excludedBaseNames are credential files by name, any directory.
-var excludedBaseNames = map[string]bool{
-	".env": true, ".envrc": true, "id_rsa": true, "id_ed25519": true,
-	"id_ecdsa": true, "id_dsa": true, ".netrc": true,
-	"credentials": true, "credentials.json": true,
-}
-
-// credentialStems are credential files by stem: a copy or rename
-// (id_rsa.bak, credentials.txt, credentials.yaml, .netrc.old) is
-// the same material under a new suffix, so any separator suffix
-// after the stem is not accepted too. The one exception is an SSH
-// public key (id_rsa.pub), which is not secret.
+// credentialStems are credential files by stem, any directory.
+// A copy or rename is the same material under a new name, so the
+// stem is refused wherever it stands as its own component: a
+// separator suffix after it (id_rsa.bak, credentials.txt,
+// .netrc.old, "id_rsa copy", "credentials (1).txt"), a separator
+// prefix before it (.git-credentials, backup-credentials.txt),
+// and, for the dotfile stems, an extension position (prod.env).
+// The one exception is an SSH public key (id_rsa.pub), which is
+// not secret.
 var credentialStems = []string{
-	"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", ".netrc",
+	"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+	"credentials", ".netrc", ".env", ".envrc",
+}
+
+// isNameSeparator reports whether c separates name components:
+// anything that is not a lowercase letter or digit (the input is
+// already lowercased). Dot, dash, underscore, space, and the
+// parentheses of a " (1)" copy suffix all separate.
+func isNameSeparator(c byte) bool {
+	return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9')
 }
 
 func isCredentialName(lower string) bool {
-	if excludedBaseNames[lower] {
-		return true
-	}
-	// .env variants: .env.local, .env-backup, .envrc.bak, …
-	for _, prefix := range []string{".env.", ".env-", ".env_", ".envrc.", ".envrc-", ".envrc_"} {
-		if strings.HasPrefix(lower, prefix) {
-			return true
+	for _, stem := range credentialStems {
+		if strings.HasPrefix(stem, "id_") && lower == stem+".pub" {
+			return false
 		}
 	}
 	for _, stem := range credentialStems {
-		if !strings.HasPrefix(lower, stem) || len(lower) == len(stem) {
-			continue
+		for start := 0; start+len(stem) <= len(lower); {
+			i := strings.Index(lower[start:], stem)
+			if i < 0 {
+				break
+			}
+			i += start
+			end := i + len(stem)
+			// A dotfile stem carries its own leading dot, so
+			// prod.env is bounded on the left by that dot
+			// whatever letter precedes it; other stems need a
+			// separator (or the start) before them.
+			beforeOK := i == 0 || strings.HasPrefix(stem, ".") ||
+				isNameSeparator(lower[i-1])
+			afterOK := end == len(lower) || isNameSeparator(lower[end])
+			if beforeOK && afterOK {
+				return true
+			}
+			start = i + 1
 		}
-		rest := lower[len(stem):]
-		if rest == ".pub" && strings.HasPrefix(stem, "id_") {
-			return false
-		}
-		if rest[0] == '.' || rest[0] == '-' || rest[0] == '_' {
-			return true
-		}
+	}
+	return false
+}
+
+// IsCredentialDirectorySegment reports whether one path segment
+// names a credential directory (.git, .ssh, .gnupg, .aws). The
+// comparison is defensive for Windows, which strips a trailing
+// space or dot and treats a colon as an alternate-data-stream
+// separator: ".ssh ", ".ssh.", and ".ssh:stream" are .ssh there.
+func IsCredentialDirectorySegment(segment string) bool {
+	lower := strings.ToLower(segment)
+	if i := strings.Index(lower, ":"); i >= 0 {
+		lower = lower[:i]
+	}
+	lower = strings.TrimRight(lower, " .")
+	switch lower {
+	case ".git", ".ssh", ".gnupg", ".aws":
+		return true
 	}
 	return false
 }
@@ -227,8 +259,17 @@ func ValidateName(name string) error {
 		if segment == "" || segment == "." || segment == ".." || len(segment) > maxSegmentBytes {
 			return fmt.Errorf("%w: name %q has a bad segment", ErrInvalidPayload, name)
 		}
+		// Windows-defensive: a colon names an alternate data
+		// stream (note.txt:stream, id_rsa:stream) and Windows
+		// silently strips a trailing space or dot, so a segment
+		// ending in either would land under the stripped name
+		// (id_rsa , id_rsa.) on a Windows member.
+		if strings.Contains(segment, ":") ||
+			strings.HasSuffix(segment, " ") || strings.HasSuffix(segment, ".") {
+			return fmt.Errorf("%w: name %q has a Windows-shadow segment %q", ErrInvalidPayload, name, segment)
+		}
 		lower := strings.ToLower(segment)
-		if lower == ".git" || lower == ".ssh" || lower == ".gnupg" || lower == ".aws" {
+		if IsCredentialDirectorySegment(segment) {
 			return fmt.Errorf("%w: name %q enters a credential directory", ErrInvalidPayload, name)
 		}
 		if isCredentialName(lower) {

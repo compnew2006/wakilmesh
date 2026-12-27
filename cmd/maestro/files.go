@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"wakilmesh/internal/files"
@@ -161,6 +162,127 @@ func (c *cliEnv) cmdFileSend(args []string) error {
 	return nil
 }
 
+// openImportSource opens the import source refusing symlinks
+// at open time and proves regular-file-ness on the opened
+// handle (fstat), never on the path: a path swapped between a
+// stat and an open cannot redirect the import (PR #72 review).
+func openImportSource(path string) (*os.File, error) {
+	f, err := openNoFollow(path)
+	if err != nil {
+		// Message only (the refusal already happened at open):
+		// name the symlink plainly instead of a bare ELOOP.
+		if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; import the real file path", path)
+		}
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
+}
+
+// checkResolvedImportPath applies the name rules to a resolved
+// (symlink-free) source path: every segment must pass the
+// credential-directory rule, so link -> ~/.ssh followed by
+// link/config is refused even though "config" alone is an
+// innocent base name, and the resolved base name must pass the
+// same ValidateName rules as the name as given.
+func checkResolvedImportPath(resolved string) error {
+	for _, segment := range strings.Split(resolved, string(filepath.Separator)) {
+		if segment != "" && files.IsCredentialDirectorySegment(segment) {
+			return fmt.Errorf("source path refused: %s enters a credential directory", resolved)
+		}
+	}
+	if err := files.ValidateName(filepath.Base(resolved)); err != nil {
+		return fmt.Errorf("source file name refused: %w", err)
+	}
+	return nil
+}
+
+// openValidatedImportSource is the full source gate for
+// file-import: the credential/excluded name rules bind the real
+// source file, not just the display name (--name note.mp3 must
+// not smuggle a local .env or id_rsa), the resolved path must
+// not enter a credential directory, and the opened handle must
+// be the very file the resolved path stat saw.
+func openValidatedImportSource(path string) (*os.File, error) {
+	return openCheckedImportSource(path, nil)
+}
+
+// openCheckedImportSource is openValidatedImportSource with a
+// test seam: beforeOpen, when set, runs after the path is
+// resolved and stat'ed and before it is opened, so a test can
+// swap a parent directory at exactly the racy point. Production
+// passes nil.
+//
+// The race it closes: a parent directory swapped for a symlink
+// between EvalSymlinks and the open (data/ -> ~/.ssh) would
+// redirect the read. os.SameFile between the resolved path's
+// stat and the opened handle's fstat catches a swap after the
+// stat; re-resolving after the open and re-checking the
+// segments catches a swap between EvalSymlinks and the stat,
+// whose stat would otherwise describe the swapped-in target.
+// After the re-check the handle is pinned to its inode, so a
+// later swap cannot redirect the read.
+func openCheckedImportSource(path string, beforeOpen func()) (*os.File, error) {
+	if err := files.ValidateName(filepath.Base(path)); err != nil {
+		return nil, fmt.Errorf("source file name refused: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResolvedImportPath(resolved); err != nil {
+		return nil, err
+	}
+	before, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if beforeOpen != nil {
+		beforeOpen()
+	}
+	f, err := openImportSource(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(before, handle) {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while opening; import refused", path)
+	}
+	resolvedAfter, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while opening; import refused: %w", path, err)
+	}
+	if err := checkResolvedImportPath(resolvedAfter); err != nil {
+		f.Close()
+		return nil, err
+	}
+	after, err := os.Stat(resolvedAfter)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(after, handle) {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while opening; import refused", path)
+	}
+	return f, nil
+}
+
 // cmdFileImport reads a local file (regular file only, no symlink
 // following, transfer cap enforced before and during the read)
 // and registers it as a canonical artifact version. Nothing is
@@ -183,25 +305,27 @@ func (c *cliEnv) cmdFileImport(args []string) error {
 	if *actor != "maestro" && *actor != "owner" {
 		return fmt.Errorf("--actor must be maestro or owner")
 	}
-	info, err := os.Lstat(*path)
+	// The credential/excluded name rules bind the real source
+	// file, not just the display name: importing a local .env
+	// or id_rsa under --name note.mp3 is the same material
+	// travelling (PR #72 review). The resolved path's segments
+	// must also stay out of credential directories, and the
+	// opened handle must be the file the resolved path stat
+	// saw, so a swapped parent directory cannot redirect the
+	// read (PR #79 review).
+	f, err := openValidatedImportSource(*path)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s is a symlink; import the real file path", *path)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", *path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
 	}
 	if info.Size() > files.MaxTransferBytes {
 		return fmt.Errorf("%s is %d bytes, over the %d transfer cap; reference mode is for member uploads, an oversize local file moves over the owner's channel",
 			*path, info.Size(), files.MaxTransferBytes)
 	}
-	f, err := os.Open(*path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	// Cap the read itself, not just the stat: a file growing
 	// between stat and read must not slip past the limit.
 	data, err := io.ReadAll(io.LimitReader(f, files.MaxTransferBytes+1))

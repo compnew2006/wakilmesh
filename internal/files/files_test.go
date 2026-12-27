@@ -150,12 +150,28 @@ func TestTraversalAndExcludedTypesRejected(t *testing.T) {
 		"cert.pem", "private.key", "credentials.json", "my-secret.txt",
 		"run.sh", "setup.exe", "lib.so", "app.msi", "x.txt.exe", "x.exe.txt",
 		"script.ps1", "archive.jar", ".git/config", "a/.ssh/known_hosts",
+		// PR #79 review: .env as an extension, a prefix before
+		// credentials, and a space as the copy separator all
+		// slipped past the stem rules.
+		"prod.env", "config/prod.env", "prod.env.txt", "prod.envrc",
+		".git-credentials", "backup-credentials.txt", "config/backup-credentials",
+		"id_rsa copy", ".env copy", "credentials (1).txt",
+		"id_ed25519 copy", ".netrc copy", "credentials copy.txt",
+		// Windows-defensive: a colon names an alternate data
+		// stream, and Windows silently strips a trailing space
+		// or dot, so "id_rsa " / "id_rsa." would land as id_rsa.
+		"note.txt:stream", "id_rsa ", "id_rsa.", ".env ",
+		"note.mp3 ", "note.mp3.", "a /b.txt", "a./b.txt",
 	} {
 		if err := files.ValidateName(name); err == nil {
 			t.Fatalf("outside the agreed scope/traversal name accepted: %q", name)
 		}
 	}
-	for _, name := range []string{"report.md", "a/b/c data.csv", "photo-1.png", "deck.final.pdf"} {
+	for _, name := range []string{
+		"report.md", "a/b/c data.csv", "photo-1.png", "deck.final.pdf",
+		"id_rsa.pub", "keys/id_rsa.pub", "environment.txt",
+		"prod.environment", "my data (1).csv",
+	} {
 		if err := files.ValidateName(name); err != nil {
 			t.Fatalf("good name rejected %q: %v", name, err)
 		}
