@@ -7,11 +7,14 @@
 **A maestro leads, workers execute, reviewers judge — and the owner
 stops being the manual relay between chats.**
 
+[![CI](https://github.com/compnew2006/wakilmesh/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/compnew2006/wakilmesh/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/compnew2006/wakilmesh?style=flat-square&label=Release)](https://github.com/compnew2006/wakilmesh/releases)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.26.2-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
 [![Stars](https://img.shields.io/github/stars/compnew2006/wakilmesh?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/wakilmesh/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/compnew2006/wakilmesh?style=flat-square&logo=github)](https://github.com/compnew2006/wakilmesh/commits/main)
 
+[**Website**](https://compnew2006.github.io/wakilmesh/) ·
 [**Install**](#install-in-three-steps) ·
 [**How it works**](#how-it-works) ·
 [**Examples**](docs/examples/README.md) ·
@@ -21,6 +24,8 @@ stops being the manual relay between chats.**
 </div>
 
 ---
+
+<p align="center"><img src="assets/demo.gif" alt="Local demo with demo data: a worker and a reviewer join by one-time invite, appear present, receive a task, and show on the team board" width="880" /></p>
 
 You give the maestro one task. It checks who is actually present,
 assigns the work, wakes the right account, collects the result, and
