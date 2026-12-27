@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"wakilmesh/internal/files"
@@ -187,6 +188,101 @@ func openImportSource(path string) (*os.File, error) {
 	return f, nil
 }
 
+// checkResolvedImportPath applies the name rules to a resolved
+// (symlink-free) source path: every segment must pass the
+// credential-directory rule, so link -> ~/.ssh followed by
+// link/config is refused even though "config" alone is an
+// innocent base name, and the resolved base name must pass the
+// same ValidateName rules as the name as given.
+func checkResolvedImportPath(resolved string) error {
+	for _, segment := range strings.Split(resolved, string(filepath.Separator)) {
+		if segment != "" && files.IsCredentialDirectorySegment(segment) {
+			return fmt.Errorf("source path refused: %s enters a credential directory", resolved)
+		}
+	}
+	if err := files.ValidateName(filepath.Base(resolved)); err != nil {
+		return fmt.Errorf("source file name refused: %w", err)
+	}
+	return nil
+}
+
+// openValidatedImportSource is the full source gate for
+// file-import: the credential/excluded name rules bind the real
+// source file, not just the display name (--name note.mp3 must
+// not smuggle a local .env or id_rsa), the resolved path must
+// not enter a credential directory, and the opened handle must
+// be the very file the resolved path stat saw.
+func openValidatedImportSource(path string) (*os.File, error) {
+	return openCheckedImportSource(path, nil)
+}
+
+// openCheckedImportSource is openValidatedImportSource with a
+// test seam: beforeOpen, when set, runs after the path is
+// resolved and stat'ed and before it is opened, so a test can
+// swap a parent directory at exactly the racy point. Production
+// passes nil.
+//
+// The race it closes: a parent directory swapped for a symlink
+// between EvalSymlinks and the open (data/ -> ~/.ssh) would
+// redirect the read. os.SameFile between the resolved path's
+// stat and the opened handle's fstat catches a swap after the
+// stat; re-resolving after the open and re-checking the
+// segments catches a swap between EvalSymlinks and the stat,
+// whose stat would otherwise describe the swapped-in target.
+// After the re-check the handle is pinned to its inode, so a
+// later swap cannot redirect the read.
+func openCheckedImportSource(path string, beforeOpen func()) (*os.File, error) {
+	if err := files.ValidateName(filepath.Base(path)); err != nil {
+		return nil, fmt.Errorf("source file name refused: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResolvedImportPath(resolved); err != nil {
+		return nil, err
+	}
+	before, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if beforeOpen != nil {
+		beforeOpen()
+	}
+	f, err := openImportSource(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(before, handle) {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while opening; import refused", path)
+	}
+	resolvedAfter, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while opening; import refused: %w", path, err)
+	}
+	if err := checkResolvedImportPath(resolvedAfter); err != nil {
+		f.Close()
+		return nil, err
+	}
+	after, err := os.Stat(resolvedAfter)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(after, handle) {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while opening; import refused", path)
+	}
+	return f, nil
+}
+
 // cmdFileImport reads a local file (regular file only, no symlink
 // following, transfer cap enforced before and during the read)
 // and registers it as a canonical artifact version. Nothing is
@@ -212,20 +308,12 @@ func (c *cliEnv) cmdFileImport(args []string) error {
 	// The credential/excluded name rules bind the real source
 	// file, not just the display name: importing a local .env
 	// or id_rsa under --name note.mp3 is the same material
-	// travelling (PR #72 review). Check the basename as given
-	// and, when it resolves differently, the resolved target's
-	// basename too. Parent directory names are not checked.
-	if err := files.ValidateName(filepath.Base(*path)); err != nil {
-		return fmt.Errorf("source file name refused: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(*path); err == nil {
-		if base := filepath.Base(resolved); base != filepath.Base(*path) {
-			if err := files.ValidateName(base); err != nil {
-				return fmt.Errorf("source file name refused: %w", err)
-			}
-		}
-	}
-	f, err := openImportSource(*path)
+	// travelling (PR #72 review). The resolved path's segments
+	// must also stay out of credential directories, and the
+	// opened handle must be the file the resolved path stat
+	// saw, so a swapped parent directory cannot redirect the
+	// read (PR #79 review).
+	f, err := openValidatedImportSource(*path)
 	if err != nil {
 		return err
 	}

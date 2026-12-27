@@ -101,6 +101,10 @@ func TestFileImportRefusesCredentialSourceName(t *testing.T) {
 		".env", ".env.local", "id_rsa", "id_ed25519.bak",
 		"credentials", "credentials.txt", ".netrc",
 		"server.key", "run.sh", "my-secret-notes.txt",
+		// PR #79 review bypasses: .env extension, prefix before
+		// credentials, space copy separator.
+		"prod.env", ".git-credentials", "backup-credentials.txt",
+		"id_rsa copy", ".env copy", "credentials (1).txt",
 	} {
 		src := filepath.Join(c.dir, srcName)
 		if err := os.WriteFile(src, []byte("synthetic, not a real secret"), 0o600); err != nil {
@@ -190,5 +194,112 @@ func TestFileImportRefusesSymlinkToCredentialFile(t *testing.T) {
 	out := c.mustRun("file-list", "--db", c.db)
 	if strings.Contains(out, "cred-link") {
 		t.Fatalf("refused import in registry: %s", out)
+	}
+}
+
+// PR #79 review: the resolved-path check looked at the base
+// name only, so link -> ~/.ssh followed by link/config (an
+// innocent base name inside a credential directory) imported.
+// Every segment of the resolved path must pass the credential
+// directory rule.
+func TestFileImportRefusesResolvedCredentialDirectory(t *testing.T) {
+	c := newCLI(t)
+	for i, dirName := range []string{".ssh", ".aws", ".gnupg", ".git"} {
+		credDir := filepath.Join(c.dir, dirName)
+		if err := os.Mkdir(credDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(credDir, "config"),
+			[]byte("synthetic, not a real secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(c.dir, "link-"+string(rune('a'+i)))
+		if err := os.Symlink(credDir, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		code := c.run("file-import", "--db", c.db,
+			"--artifact", "cred-dir-"+string(rune('a'+i)),
+			"--name", "note.mp3",
+			"--path", filepath.Join(link, "config"),
+			"--reason", "credential directory bypass attempt",
+			"--idempotency-key", "imp-cred-dir-"+string(rune('a'+i)))
+		if code == 0 {
+			t.Errorf("%s/config imported through a directory link, want refusal", dirName)
+		}
+	}
+	out := c.mustRun("file-list", "--db", c.db)
+	if strings.Contains(out, "cred-dir-") {
+		t.Fatalf("credential-directory import in registry: %s", out)
+	}
+}
+
+// PR #79 review: a parent directory swapped between resolving
+// the path and opening it redirected the import. The opened
+// handle must be the same file the resolved path stat saw
+// (os.SameFile), and the path re-resolved after the open must
+// still pass the segment rules. The hook swaps the parent
+// deterministically at exactly that point.
+func TestOpenCheckedImportSourceRefusesParentSwap(t *testing.T) {
+	for _, target := range []string{"other", ".ssh"} {
+		t.Run(target, func(t *testing.T) {
+			dir := t.TempDir()
+			parent := filepath.Join(dir, "data")
+			if err := os.Mkdir(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(parent, "config"),
+				[]byte("benign bytes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			swapDir := filepath.Join(dir, target)
+			if err := os.Mkdir(swapDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(swapDir, "config"),
+				[]byte("swapped-in bytes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Control: without the swap the source opens.
+			f, err := openValidatedImportSource(filepath.Join(parent, "config"))
+			if err != nil {
+				t.Fatalf("openValidatedImportSource(benign): %v", err)
+			}
+			f.Close()
+
+			var hookErr error
+			swap := func() {
+				if hookErr = os.Rename(parent, parent+".bak"); hookErr != nil {
+					return
+				}
+				hookErr = os.Symlink(swapDir, parent)
+			}
+			f, err = openCheckedImportSource(filepath.Join(parent, "config"), swap)
+			if hookErr != nil {
+				t.Skipf("parent swap unavailable: %v", hookErr)
+			}
+			if err == nil {
+				f.Close()
+				t.Fatalf("parent swapped to %s between resolve and open, import accepted", target)
+			}
+		})
+	}
+}
+
+// Windows-defensive source names are refused before any
+// filesystem access: a colon names an alternate data stream
+// and Windows strips a trailing space or dot, so these would
+// open as the credential file they shadow. (The files need
+// not exist: the name check runs first, which also keeps the
+// test valid on Windows, where such names cannot be created.)
+func TestOpenValidatedImportSourceRefusesWindowsShadowNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"id_rsa ", "id_rsa.", ".env ", ".env.", "note.txt:stream",
+	} {
+		f, err := openValidatedImportSource(filepath.Join(dir, name))
+		if err == nil {
+			f.Close()
+			t.Errorf("source name %q accepted, want refusal", name)
+		}
 	}
 }
