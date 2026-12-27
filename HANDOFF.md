@@ -2,6 +2,17 @@
 
 ## Current status (English summary, 2026-12-28)
 
+- **MIT license + v1.26.2 release (owner decision 2026-12-28
+  01:44 Cairo):** PR #83 added the standard MIT LICENSE
+  (copyright Noiemany Mostafa Mohamed), merged after independent
+  review and green CI. Release v1.26.2 published from main with
+  maestro/client/relay linux-amd64 binaries, SHA256SUMS and the
+  signed wakilmesh-1.26.2-manifest.json; checksums verified by
+  download. Maestro deployed first from the release and serve
+  restarted; update-broadcast assigned 1.26.2 update tasks to
+  instinct-sa, instinct781 and member-b with acceptance deadline
+  2026-12-28T01:48Z. Remote: main only, zero open PRs.
+
 - **Publishing & discovery (owner order 2026-12-28 01:31 Cairo):**
   PR #81 merged (`364e455`) after independent review (repair:
   `docs/.nojekyll`, precise wake wording) and green CI. Landing
