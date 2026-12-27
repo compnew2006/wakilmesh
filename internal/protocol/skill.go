@@ -17,7 +17,7 @@ import (
 // Rename transition (owner order 2026-12-14): the project is now
 // WakilMesh, because it works with any assistant that has an
 // execution environment, not only Muse. The current skill series
-// is wakilmesh/1.26.1 (1.11.0 was the rename series; 1.12.0 adds
+// is wakilmesh/1.26.2 (1.11.0 was the rename series; 1.12.0 adds
 // the ADR-0009 allowed_effects contract declaration; 1.13.0 adds
 // the effects monitor proposal/decision/confirmation flow; 1.14.0
 // adds per-effect one-effect-once owner approval and the owner
@@ -45,7 +45,10 @@ import (
 // ADR-0019; 1.26.1 lets a revoked member rejoin under the same
 // name only through the instant path with a recorded matching
 // expected fingerprint, replacing keys and lifting revocation
-// in the join transaction, ADR-0015 addendum),
+// in the join transaction, ADR-0015 addendum; 1.26.2 adds
+// client rejoin — a fresh join envelope under the same identity
+// for a member joined locally but never confirmed by the maestro,
+// so a refused join no longer strands it, ADR-0015 addendum),
 // but the
 // legacy muse-bridge/ prefix stays
 // parseable and comparable during the transition so members still
@@ -58,7 +61,7 @@ import (
 // The legacy prefix is dropped only after every live member
 // announces the new series.
 const (
-	CurrentSkillVersion      = "wakilmesh/1.26.1"
+	CurrentSkillVersion      = "wakilmesh/1.26.2"
 	MinSensitiveSkillVersion = "wakilmesh/1.10.0"
 	// MinEvidenceDeleteSkillVersion is the first skill whose
 	// client parses evidence.delete/evidence.deleted (ADR-0013).

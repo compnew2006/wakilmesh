@@ -48,7 +48,7 @@ import (
 
 var (
 	ErrAlreadyInitialized = errors.New("client: already initialized")
-	ErrAlreadyJoined      = errors.New("client: already joined")
+	ErrAlreadyJoined      = errors.New("client: already joined (if the maestro never confirmed this membership, run rejoin with a live invite)")
 	ErrNotJoined          = errors.New("client: not joined yet (run join first)")
 	ErrUnknownPeer        = errors.New("client: peer is not pinned")
 	ErrPeerExists         = errors.New("client: peer already pinned with different keys (explicit replace required)")

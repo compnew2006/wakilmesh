@@ -77,3 +77,45 @@ still refuses a revoked identity outright. Mail sealed to the old
 keys is undecryptable to the new identity and is rejected visibly
 with an ack; the maestro reissues still-valid work sealed to the
 new keys instead of relying on the old envelopes.
+
+## Addendum 2026-12-25 — client rejoin after a refused join (skill 1.26.2)
+
+The 1.26.1 route back assumed the member could simply re-run
+`client join`. It could not: the client sets local `joined_at`
+when the **relay** accepts the join envelope, not when the maestro
+confirms membership, and a maestro refusal is acked away at the
+relay without ever reaching the client. A refused join therefore
+strands the member — locally `joined=true`, `client join` refusing
+as already joined, heartbeats refused as revoked, and a still-live
+instant invite it cannot present. Replaying the original envelope
+is not a supported path either: the maestro stores no copy of a
+refused join (audit reason only), the relay keeps the acked body
+only for retention, and neither side has an un-ack/replay command;
+manual database surgery on the production relay would be
+unaudited and would leave the client defect in place for the next
+refused join.
+
+Decision: `client rejoin` (invite from the session-only
+`CLIENT_INVITE`, never a flag) is the one supported recovery. It
+requires the stranded local state (`joined=true`; before any join
+it refuses and points at `join`), presents a live invite, and
+sends a **fresh** sealed join envelope under the same identity,
+role, capabilities, and skill version. Local queue, peers, mailbox
+token, and the original `joined_at` are untouched
+(`rejoin_sent_at` records the attempt). A join/rejoin envelope
+still pending outbound is delivered first instead of queueing a
+second presentation behind it; a permanently failed previous
+envelope, which never reached the maestro, does not block
+recovery.
+
+The client cannot see maestro confirmation, so it does not claim
+to check it — the guard stays maestro-side, identical to join: a
+live one-time invite bound to the name and role, the instant path
+with a recorded matching expected fingerprint for a revoked name,
+refusal for a name registered with different keys, and the hourly
+join-failure rate limit counting refused attempts. A confirmed
+member presenting a fresh invite gains nothing (existing roles are
+kept; only the invite is consumed). Rejoin is run only on the
+owner's word that the maestro has not confirmed the membership.
+No wire, schema, or maestro change: the envelope is the ordinary
+sealed join, audited by the existing join path.
