@@ -227,11 +227,23 @@ func (a MemberActivity) Validate() error {
 // holds; a member that sends Profile replaces its stored card
 // (an empty profile clears it), and Activity is the member's
 // live state as of this heartbeat.
+// Review availability a heartbeat can declare (SMAT, owner order
+// 2026-12-28): the member itself announces pause/resume for review
+// seats, so the maestro neither seats it nor escalates hourly on
+// seats it knows are standing still. Empty means undeclared: the
+// maestro keeps the last declared state (a pre-SMAT member never
+// pauses itself by silence).
+const (
+	AvailabilityAvailable = "available"
+	AvailabilityPaused    = "paused"
+)
+
 type HeartbeatPayload struct {
 	SkillVersion string          `json:"skill_version,omitempty"`
 	AckedIDs     []string        `json:"acked_ids,omitempty"`
 	Profile      *MemberProfile  `json:"profile,omitempty"`
 	Activity     *MemberActivity `json:"activity,omitempty"`
+	Availability string          `json:"availability,omitempty"`
 }
 
 const maxAckedIDs = 500
@@ -267,6 +279,11 @@ func (p HeartbeatPayload) validate() error {
 		if err := p.Activity.Validate(); err != nil {
 			return err
 		}
+	}
+	switch p.Availability {
+	case "", AvailabilityAvailable, AvailabilityPaused:
+	default:
+		return fmt.Errorf("protocol: unknown availability %q", p.Availability)
 	}
 	return nil
 }

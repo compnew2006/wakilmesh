@@ -93,7 +93,7 @@ import (
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 18
+const schemaVersion = 19
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -189,7 +189,9 @@ func (s *Store) migrate() error {
 			profile_platform TEXT NOT NULL DEFAULT '',
 			activity_state TEXT NOT NULL DEFAULT '',
 			activity_task_id TEXT NOT NULL DEFAULT '',
-			activity_at INTEGER)`,
+			activity_at INTEGER,
+			review_paused INTEGER NOT NULL DEFAULT 0,
+			review_paused_at INTEGER)`,
 		`CREATE TABLE IF NOT EXISTS invites (
 			hash BLOB PRIMARY KEY,
 			member TEXT NOT NULL,
@@ -856,6 +858,17 @@ func (s *Store) migrate() error {
 		{"awaiting_review_since", `ALTER TABLE tasks ADD COLUMN awaiting_review_since INTEGER`},
 	} {
 		if err := s.addColumnIfMissing("tasks", col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+	// v19 (SMAT, owner order 2026-12-28): a member's self-declared
+	// review pause, carried on its heartbeat. Default available:
+	// a pre-v19 roster pauses nobody by migration.
+	for _, col := range []struct{ name, ddl string }{
+		{"review_paused", `ALTER TABLE members ADD COLUMN review_paused INTEGER NOT NULL DEFAULT 0`},
+		{"review_paused_at", `ALTER TABLE members ADD COLUMN review_paused_at INTEGER`},
+	} {
+		if err := s.addColumnIfMissing("members", col.name, col.ddl); err != nil {
 			return err
 		}
 	}

@@ -22,8 +22,15 @@ import (
 // each reviewer alone naming no other reviewer, verdicts travel
 // reviewer → maestro only, and nothing is sent to a reviewer about
 // a round until every seat has recorded. No self-review: the
-// executor and every past assignee are ineligible seats and their
-// verdicts are not accepted on record, even after a role change.
+// executor and every past assignee who actually delivered a
+// result are ineligible seats and their verdicts are not accepted
+// on record, even after a role change. A past assignee who never
+// delivered anything (declined, timed out, reassigned away —
+// owner order 2026-12-28) may review another member's result:
+// they authored nothing under review. SMAT (same order): members
+// claim open seats themselves (review.claim) and declare their
+// own review pause/resume on the heartbeat; a paused member
+// takes no new seat. Owner gates are untouched by both.
 const MaxRepairRounds = 2
 
 // Ordinary review fallback (owner decision 2026-12-25), narrow
@@ -194,8 +201,46 @@ func latestRoundTx(tx *sql.Tx, taskID string) (ReviewRound, bool, error) {
 // unrecorded review seat. Either path: never the executor or a
 // past assignee — a role change after executing grants no right
 // to review that work.
+// deliveredResultTx reports whether name ever delivered a result
+// envelope for the task, in any disposition (pending review,
+// late, returned, rejected): authorship is what bars review, not
+// having once held the assignment.
+func deliveredResultTx(tx *sql.Tx, taskID, name string) (bool, error) {
+	var n int
+	err := tx.QueryRow(
+		`SELECT COUNT(*) FROM task_results WHERE task_id = ? AND from_member = ?`,
+		taskID, name).Scan(&n)
+	return n > 0, err
+}
+
+// selfReviewBarredTx is the no-self-review bar: the current
+// assignee (the executor of the pending result) always, and a
+// past assignee only when they actually delivered a result for
+// this task. A past assignee who delivered nothing is not
+// barred (owner order 2026-12-28).
+func selfReviewBarredTx(tx *sql.Tx, t Task, name string) (bool, error) {
+	if name == t.Assignee {
+		return true, nil
+	}
+	if !containsName(t.PastAssignees, name) {
+		return false, nil
+	}
+	return deliveredResultTx(tx, t.ID, name)
+}
+
 func eligibleReviewerTx(tx *sql.Tx, t Task, name string, now time.Time) (bool, error) {
-	if name == t.Assignee || containsName(t.PastAssignees, name) {
+	return eligibleReviewerModeTx(tx, t, name, now, false)
+}
+
+// eligibleReviewerModeTx is eligibleReviewerTx with one mode
+// switch: ignorePause answers "would be eligible if not paused"
+// for the known-standstill check, never for seating.
+func eligibleReviewerModeTx(tx *sql.Tx, t Task, name string, now time.Time, ignorePause bool) (bool, error) {
+	barred, err := selfReviewBarredTx(tx, t, name)
+	if err != nil {
+		return false, err
+	}
+	if barred {
 		return false, fmt.Errorf("store: %q executed task %s and cannot review it (no self-review)", name, t.ID)
 	}
 	member, ok, err := getMemberTx(tx, name)
@@ -207,6 +252,9 @@ func eligibleReviewerTx(tx *sql.Tx, t Task, name string, now time.Time) (bool, e
 	}
 	if member.Revoked {
 		return false, fmt.Errorf("%w: %s", protocol.ErrRevokedMember, name)
+	}
+	if member.ReviewPaused && !ignorePause {
+		return false, fmt.Errorf("store: reviewer %q declared a review pause (SMAT); no new seat until they resume", name)
 	}
 	fallback := false
 	switch member.CurrentRole {
@@ -381,14 +429,29 @@ func sensitiveIneligibleSeatsTx(tx *sql.Tx, assignments []ReviewAssignment) ([]s
 // group most recently seen first, then name. Auto-selection
 // therefore never prefers a fallback seat over a qualified one.
 func (s *Store) EligibleReviewers(taskID string, now time.Time) ([]string, error) {
+	names, _, err := s.reviewSeatCandidates(taskID, now)
+	return names, err
+}
+
+// PausedEligibleReviewers lists members who would be eligible
+// for a seat if they had not declared a review pause. It exists
+// so dispatch can tell a known standstill (seats waiting on a
+// declared pause — no hourly escalation) from a structural gap
+// (nobody eligible at all — alert). Never used for seating.
+func (s *Store) PausedEligibleReviewers(taskID string, now time.Time) ([]string, error) {
+	_, paused, err := s.reviewSeatCandidates(taskID, now)
+	return paused, err
+}
+
+func (s *Store) reviewSeatCandidates(taskID string, now time.Time) ([]string, []string, error) {
 	if err := requireNow(now); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var names []string
+	var names, pausedNames []string
 	err := s.withTxLocked(func(tx *sql.Tx) error {
-		names = nil // busy retry reruns fn after rollback
+		names, pausedNames = nil, nil // busy retry reruns fn after rollback
 		t, found, err := getTaskTx(tx, taskID)
 		if err != nil {
 			return err
@@ -422,6 +485,11 @@ func (s *Store) EligibleReviewers(taskID string, now time.Time) ([]string, error
 		for _, member := range members {
 			fallback, err := eligibleReviewerTx(tx, t, member.Name, now)
 			if err != nil {
+				if member.ReviewPaused {
+					if _, perr := eligibleReviewerModeTx(tx, t, member.Name, now, true); perr == nil {
+						pausedNames = append(pausedNames, member.Name)
+					}
+				}
 				continue
 			}
 			seen := member.JoinedAt
@@ -444,7 +512,7 @@ func (s *Store) EligibleReviewers(taskID string, now time.Time) ([]string, error
 		}
 		return nil
 	})
-	return names, err
+	return names, pausedNames, err
 }
 
 // OpenReview opens (or tops up) the review round for the task's
@@ -940,7 +1008,11 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	if !found {
 		return decline("unknown_task")
 	}
-	if env.From == t.Assignee || containsName(t.PastAssignees, env.From) {
+	barred, err := selfReviewBarredTx(tx, t, env.From)
+	if err != nil {
+		return outcome, err
+	}
+	if barred {
 		return decline("self_review")
 	}
 	if code := gateDeclineCode(t); code != "" {
@@ -1399,7 +1471,8 @@ type OwnerExceptionCloseDetail struct {
 // structurallyEligibleReviewersTx counts reviewers who could take
 // a seat for t's pending result on structural grounds alone:
 // current role reviewer, unrevoked, never the executor or a past
-// assignee, and — for sensitive work — fingerprint-confirmed with
+// assignee who delivered a result, and — for sensitive work —
+// fingerprint-confirmed with
 // a skill version at or above the sensitive floor. Temporary
 // occupation by another task is deliberately ignored: a busy
 // reviewer is still part of an available quorum that will free
@@ -1425,7 +1498,11 @@ func structurallyEligibleReviewersTx(tx *sql.Tx, t Task) (int, error) {
 	}
 	count := 0
 	for _, member := range members {
-		if member.Name == t.Assignee || containsName(t.PastAssignees, member.Name) {
+		barred, err := selfReviewBarredTx(tx, t, member.Name)
+		if err != nil {
+			return 0, err
+		}
+		if barred {
 			continue
 		}
 		if member.Revoked || member.CurrentRole != protocol.RoleReviewer {

@@ -85,6 +85,9 @@ const usage = `usage: client <command> [flags]
   chat-opened   answer chat.open: side chat opened (--topic [--chat-title] [--chat-id])
   chat-unavailable  answer chat.open: could not open (--topic --reason
                 no_side_chat_tool|owner_must_open|other [--detail])
+  review-claim  claim an open review seat on a task (--task);
+                the maestro seats you only if eligible and a
+                seat is missing, then sends review.request
   team          ask the maestro for the team board (names, roles,
                 presence, current tasks); --show prints the newest received
 
@@ -125,7 +128,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"file-request": c.cmdFileRequest, "file-list": c.cmdFileList,
 		"chat-opened": c.cmdChatOpened, "chat-unavailable": c.cmdChatUnavailable,
 		"effect-propose": c.cmdEffectPropose, "effect-confirm": c.cmdEffectConfirm,
-		"team": c.cmdTeam,
+		"team": c.cmdTeam, "review-claim": c.cmdReviewClaim,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {
@@ -773,6 +776,7 @@ func (c *cliEnv) cmdConfig(args []string) error {
 	profilePlatform := fs.String("profile-platform", "", "profile card platform, e.g. muse or instinct")
 	activity := fs.String("activity", "", "live state carried on heartbeats: idle|working (empty stops declaring one)")
 	activityTask := fs.String("activity-task", "", "task id for --activity working")
+	availability := fs.String("availability", "", "self-declared review availability carried on heartbeats: available|paused (empty stops declaring)")
 	quietStart := fs.String("quiet-start", "", "quiet hours start HH:MM (with --quiet-end; both empty via --quiet-off)")
 	quietEnd := fs.String("quiet-end", "", "quiet hours end HH:MM")
 	quietOff := fs.Bool("quiet-off", false, "disable quiet hours")
@@ -803,6 +807,9 @@ func (c *cliEnv) cmdConfig(args []string) error {
 	}
 	if visited["activity-task"] {
 		upd.ActivityTaskID = activityTask
+	}
+	if visited["availability"] {
+		upd.Availability = availability
 	}
 	if *quietOff {
 		empty := ""

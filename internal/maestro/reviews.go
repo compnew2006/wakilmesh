@@ -78,6 +78,15 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 			}
 		}
 		if missing > 0 {
+			// SMAT known standstill: if declared-paused members
+			// would fill the missing seats, the queue is waiting
+			// on a pause the member announced itself — no alert,
+			// no hourly escalation. The error still names it.
+			if paused, perr := s.store.PausedEligibleReviewers(taskID, s.now()); perr == nil && len(paused) >= missing {
+				return store.ReviewDetail{}, fmt.Errorf(
+					"maestro: task %s needs %d reviewers, only %d eligible now; %d eligible reviewer(s) declared a review pause (%s) — known standstill, no escalation",
+					taskID, t.Sensitivity.RequiredReviewers(), len(eligible), len(paused), strings.Join(paused, ", "))
+			}
 			s.raiseAlert(ctx, "review_unassigned:"+t.ID, t.Assignee,
 				fmt.Sprintf("task %s (%s, %s) awaits review of %s: needs %d reviewers, only %d eligible (role reviewer, confirmed for sensitive, not the executor; ordinary_fallback=%v — a marked normal task opens to a present unoccupied worker after %s awaiting review)",
 					t.ID, t.Title, t.Sensitivity, t.ResultEnvelopeID,
@@ -444,4 +453,90 @@ func (s *Service) OwnerExceptionClose(ctx context.Context, taskID string, decisi
 	}
 	s.reconcileProjectForTask(ctx, updated.ID)
 	return updated, nil
+}
+
+// ClaimReviewSeat handles a member's review.claim (SMAT, owner
+// order 2026-12-28): the claimer asks for an open seat on the
+// task. The claim grants nothing by itself — the seat is given
+// only when the claimer is eligible (role, sensitivity,
+// no-self-review, not paused, unoccupied — the store's
+// eligibility, unchanged) and a quorum seat is actually
+// missing; the sealed review.request then goes to the claimer
+// through the normal dispatch. A claim on a full round, an
+// ineligible claimer, or a task not awaiting review is answered
+// with a notice naming the reason and changes nothing. Owner
+// gates refuse exactly as dispatch does.
+func (s *Service) ClaimReviewSeat(ctx context.Context, claimer, taskID string) {
+	claimer = s.canonical(claimer)
+	refuse := func(reason string) {
+		s.notifyMember(ctx, claimer, "review_claim_refused", taskID,
+			fmt.Sprintf("your review claim on task %s was not seated: %s", taskID, reason),
+			"task-notice:review-claim-refused:"+taskID+":"+claimer)
+	}
+	t, found, err := s.store.GetTask(taskID)
+	if err != nil || !found {
+		refuse("task not found")
+		return
+	}
+	if t.State != store.TaskAwaitingReview || t.ResultEnvelopeID == "" {
+		refuse(fmt.Sprintf("task is %s, no result awaiting review", t.State))
+		return
+	}
+	eligible, err := s.store.EligibleReviewers(taskID, s.now())
+	if err != nil {
+		refuse(err.Error())
+		return
+	}
+	claimerEligible := false
+	for _, name := range eligible {
+		if name == claimer {
+			claimerEligible = true
+		}
+	}
+	if !claimerEligible {
+		refuse("you are not eligible for a seat on this task (role, sensitivity, self-review, declared pause, or occupation)")
+		return
+	}
+	seated := 0
+	if rounds, err := s.store.ReviewRounds(taskID); err == nil && len(rounds) > 0 {
+		latest := rounds[len(rounds)-1]
+		if latest.Round.ResultEnvelopeID == t.ResultEnvelopeID && latest.Round.State == store.ReviewOpen {
+			for _, a := range latest.Assignments {
+				if a.Reviewer == claimer {
+					refuse("you already hold a seat on this round")
+					return
+				}
+				seated++
+			}
+		}
+	}
+	if seated >= t.Sensitivity.RequiredReviewers() {
+		refuse("the review quorum is already seated")
+		return
+	}
+	if _, err := s.DispatchReview(ctx, taskID, []string{claimer}, ""); err != nil {
+		refuse(err.Error())
+		return
+	}
+	s.notifyMember(ctx, claimer, "review_claim_seated", taskID,
+		fmt.Sprintf("your review claim on task %s was seated; the sealed review.request follows", taskID),
+		"task-notice:review-claim-seated:"+taskID+":"+claimer)
+}
+
+// DispatchAwaitingReviews re-offers every awaiting-review task
+// to auto-selection. It runs when a member declares resume
+// (SMAT): seats that stood still behind the pause fill without
+// the maestro polling. Known standstills and structural gaps
+// are the dispatch path's own reporting; failures here only log.
+func (s *Service) DispatchAwaitingReviews(ctx context.Context) {
+	tasks, err := s.store.ListTasks(store.TaskAwaitingReview)
+	if err != nil {
+		s.cfg.Logger.Warn("resume review sweep", "error", err)
+		return
+	}
+	for _, t := range tasks {
+		if _, err := s.DispatchReview(ctx, t.ID, nil, ""); err != nil {
+			s.cfg.Logger.Debug("resume review sweep", "task", t.ID, "error", err)
+		}
+	}
 }

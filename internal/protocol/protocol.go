@@ -64,12 +64,18 @@ var (
 type MessageType string
 
 const (
-	MessageTaskAssign     MessageType = "task.assign"
-	MessageTaskAccept     MessageType = "task.accept"
-	MessageTaskProgress   MessageType = "task.progress"
-	MessageTaskResult     MessageType = "task.result"
-	MessageReviewRequest  MessageType = "review.request"
-	MessageReviewVerdict  MessageType = "review.verdict"
+	MessageTaskAssign    MessageType = "task.assign"
+	MessageTaskAccept    MessageType = "task.accept"
+	MessageTaskProgress  MessageType = "task.progress"
+	MessageTaskResult    MessageType = "task.result"
+	MessageReviewRequest MessageType = "review.request"
+	MessageReviewVerdict MessageType = "review.verdict"
+	// Review self-claim (SMAT, owner order 2026-12-28): a member
+	// asks the maestro for an open review seat on a named task.
+	// Member -> maestro only; the maestro seats the claimer only
+	// when eligible and a seat is missing, and answers with the
+	// sealed review.request. A claim never widens eligibility.
+	MessageReviewClaim    MessageType = "review.claim"
 	MessageMemoryAsk      MessageType = "memory.ask"
 	MessageMemoryAnswer   MessageType = "memory.answer"
 	MessageMemoryRefuse   MessageType = "memory.refuse"
@@ -127,7 +133,7 @@ const (
 
 var allMessageTypes = []MessageType{
 	MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
-	MessageReviewRequest, MessageReviewVerdict, MessageMemoryAsk, MessageMemoryAnswer,
+	MessageReviewRequest, MessageReviewVerdict, MessageReviewClaim, MessageMemoryAsk, MessageMemoryAnswer,
 	MessageMemoryRefuse, MessageEscalate, MessageOwnerOverride, MessageMemberAnnounce,
 	MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
 	MessageChatOpen, MessageChatOpened, MessageChatUnavailable,
@@ -155,7 +161,7 @@ func (t MessageType) Valid() bool {
 func (t MessageType) requiresTask() bool {
 	switch t {
 	case MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
-		MessageReviewRequest, MessageReviewVerdict,
+		MessageReviewRequest, MessageReviewVerdict, MessageReviewClaim,
 		MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm,
 		MessageEvidenceDelete, MessageEvidenceDeleted:
 		return true

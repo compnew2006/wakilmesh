@@ -78,3 +78,33 @@ func (c *cliEnv) cmdEffectConfirm(args []string) error {
 	c.printSendResult(result)
 	return nil
 }
+
+// cmdReviewClaim is the member half of SMAT self-claim (owner
+// order 2026-12-28): ask the maestro for an open review seat.
+// Seating is the maestro's eligibility call; the sealed
+// review.request (or a refusal notice) arrives in the inbox.
+func (c *cliEnv) cmdReviewClaim(args []string) error {
+	fs := c.flags("review-claim")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	taskID := fs.String("task", "", "task id with a result awaiting review")
+	key := fs.String("idempotency-key", "", "envelope retry-safe idempotency key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *taskID == "" {
+		return fmt.Errorf("--task is required")
+	}
+	cl, err := c.openPaths(*dbPath, *identityPath)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	result, err := cl.ClaimReview(c.ctx, *taskID, *key)
+	if err != nil {
+		return err
+	}
+	c.printSendResult(result)
+	fmt.Fprintln(c.stdout, "review claim sent; the maestro seats you only if eligible and a seat is missing — watch the inbox for review.request or a refusal notice")
+	return nil
+}
