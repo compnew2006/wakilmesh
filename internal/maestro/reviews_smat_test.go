@@ -162,3 +162,63 @@ func TestReviewSelfClaimSeatsEligibleOnly(t *testing.T) {
 		t.Fatal("review.claim to another member was relayed")
 	}
 }
+
+// D1 (instinct781 review of PR #85): the sensitivity-raise top-up
+// must not escalate a known standstill either. An owner-approved
+// task lowered to normal, result seated with one reviewer, the
+// second reviewer declared-paused: raising back to sensitive
+// widens the quorum, top-up stands still behind the pause, and
+// no review_unassigned alert is raised.
+func TestRaiseTopUpKnownStandstillNoAlert(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	reviewerB := f.addReviewerB(t)
+	ctx := context.Background()
+	params := assignParams("task-r", "worker-a", task.SideEffectRepeatable)
+	params.Assign.Sensitivity = task.SensitivitySensitive
+	created, err := f.svc.AssignTask(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "owner approved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.LowerSensitivity(ctx, "task-r", task.SensitivityNormal, "owner lowers"); err != nil {
+		t.Fatal(err)
+	}
+	f.now = t0
+	f.heartbeatAvailability(t, reviewerB, protocol.AvailabilityPaused, "hb-pause-r")
+	f.now = t0.Add(time.Minute)
+	f.submitFrom(t, f.worker, "env-acc-task-r", protocol.MessageTaskAccept, "task-r",
+		[]byte(`{"accepted":true,"plan_revision":1}`))
+	f.now = t0.Add(2 * time.Minute)
+	f.submitFrom(t, f.worker, "env-result-task-r", protocol.MessageTaskResult, "task-r",
+		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-r","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
+	rounds, err := f.st.ReviewRounds("task-r")
+	if err != nil || len(rounds) != 1 || len(rounds[0].Assignments) != 1 {
+		t.Fatalf("rounds before raise = %+v err=%v, want one seat", rounds, err)
+	}
+	f.now = t0.Add(3 * time.Minute)
+	raised, err := f.svc.RaiseSensitivity(ctx, "task-r", "reviewer-a", "touches payments after all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raised.Sensitivity != task.SensitivitySensitive {
+		t.Fatalf("raised = %+v, want sensitive", raised)
+	}
+	// Approving the raise gate runs the top-up dispatch: the
+	// second seat stands still behind reviewer-b's declared
+	// pause and must not escalate.
+	if raised.OwnerApprovalID != "" {
+		if _, _, err := f.svc.DecideOwnerApproval(ctx, raised.OwnerApprovalID, true, "owner approved raise"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := f.reviewUnassignedAlerts(t); n != 0 {
+		t.Fatalf("raise top-up behind declared pause raised %d review_unassigned alerts, want 0", n)
+	}
+	rounds, _ = f.st.ReviewRounds("task-r")
+	if len(rounds) != 1 || rounds[0].Round.Required != 2 || len(rounds[0].Assignments) != 1 {
+		t.Fatalf("rounds after raise = %+v, want widened quorum 2 with the one held seat", rounds)
+	}
+}

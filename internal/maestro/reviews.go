@@ -3,6 +3,7 @@ package maestro
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -23,6 +24,12 @@ import (
 // rounds, then the owner decides. The accepted result reaches the
 // owner as a persisted summary alert (the maestro chat surface)
 // with the result itself in the record.
+
+// ErrKnownStandstill marks a dispatch refusal where declared-
+// paused members would fill the missing seats (SMAT): a named,
+// announced standstill that must not escalate anywhere — not in
+// dispatch, not in the sensitivity-raise top-up.
+var ErrKnownStandstill = errors.New("maestro: known standstill (declared review pause)")
 
 // DispatchReview opens/top-ups the round for the task's pending
 // result and sends each seated reviewer their sealed request.
@@ -84,8 +91,8 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 			// no hourly escalation. The error still names it.
 			if paused, perr := s.store.PausedEligibleReviewers(taskID, s.now()); perr == nil && len(paused) >= missing {
 				return store.ReviewDetail{}, fmt.Errorf(
-					"maestro: task %s needs %d reviewers, only %d eligible now; %d eligible reviewer(s) declared a review pause (%s) — known standstill, no escalation",
-					taskID, t.Sensitivity.RequiredReviewers(), len(eligible), len(paused), strings.Join(paused, ", "))
+					"%w: task %s needs %d reviewers, only %d eligible now; %d eligible reviewer(s) declared a review pause (%s) — no escalation",
+					ErrKnownStandstill, taskID, t.Sensitivity.RequiredReviewers(), len(eligible), len(paused), strings.Join(paused, ", "))
 			}
 			s.raiseAlert(ctx, "review_unassigned:"+t.ID, t.Assignee,
 				fmt.Sprintf("task %s (%s, %s) awaits review of %s: needs %d reviewers, only %d eligible (role reviewer, confirmed for sensitive, not the executor; ordinary_fallback=%v — a marked normal task opens to a present unoccupied worker after %s awaiting review)",
@@ -217,9 +224,11 @@ func (s *Service) RaiseSensitivityWithActions(ctx context.Context, taskID, actor
 		if _, err := s.DispatchReview(ctx, taskID, nil, ""); err != nil {
 			s.cfg.Logger.Warn("review top-up after sensitivity raise",
 				"task", taskID, "error", err)
-			s.raiseAlert(ctx, "review_unassigned:"+updated.ID, updated.Assignee,
-				fmt.Sprintf("task %s (%s) raised to sensitive; review round widened but top-up failed: %v",
-					updated.ID, updated.Title, err))
+			if !errors.Is(err, ErrKnownStandstill) {
+				s.raiseAlert(ctx, "review_unassigned:"+updated.ID, updated.Assignee,
+					fmt.Sprintf("task %s (%s) raised to sensitive; review round widened but top-up failed: %v",
+						updated.ID, updated.Title, err))
+			}
 		}
 		updated, _, err = s.store.GetTask(taskID)
 		if err != nil {
