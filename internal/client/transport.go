@@ -428,6 +428,7 @@ func (c *Client) heartbeatLocked(ctx context.Context) error {
 			State: cfg.activityState, TaskID: cfg.activityTaskID,
 		}
 	}
+	payload.Availability = cfg.availability
 	env, err := protocol.NewHeartbeatEnvelope(c.identity, maestro.Identity,
 		payload, id, id, c.now().UTC())
 	if err != nil {

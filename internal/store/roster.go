@@ -56,6 +56,15 @@ type Member struct {
 	ActivityState  string
 	ActivityTaskID string
 	ActivityAt     *time.Time
+	// ReviewPaused is the member's self-declared review pause
+	// (SMAT, owner order 2026-12-28, schema v19): declared on
+	// its own heartbeat, cleared only by its own resume
+	// declaration. A paused member takes no new review seat and
+	// the maestro does not escalate on seats standing still
+	// behind the pause. It never cancels a seat already held
+	// and never touches owner gates.
+	ReviewPaused   bool
+	ReviewPausedAt *time.Time
 }
 
 // PublicIdentity returns the member's public identity carrying the
@@ -74,13 +83,15 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var confirmed, revoked int
 	var capabilities string
 	var joined, updated int64
-	var lastSeen, lastAnnounce, lastHeartbeat, activityAt sql.NullInt64
+	var lastSeen, lastAnnounce, lastHeartbeat, activityAt, reviewPausedAt sql.NullInt64
+	var reviewPaused int
 	err := row.Scan(&m.Name, &m.IdentityRole, &m.DefaultRole, &m.CurrentRole,
 		&m.SigningPublicKey, &m.EncryptionPublicKey, &m.Fingerprint,
 		&confirmed, &revoked, &m.SkillVersion, &capabilities,
 		&joined, &updated, &lastSeen, &lastAnnounce, &lastHeartbeat,
 		&m.ProfileIntro, &m.ProfilePlatform,
-		&m.ActivityState, &m.ActivityTaskID, &activityAt)
+		&m.ActivityState, &m.ActivityTaskID, &activityAt,
+		&reviewPaused, &reviewPausedAt)
 	if err != nil {
 		return Member{}, err
 	}
@@ -95,6 +106,8 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	m.LastAnnounceAt = nullNanos(lastAnnounce)
 	m.LastHeartbeatAt = nullNanos(lastHeartbeat)
 	m.ActivityAt = nullNanos(activityAt)
+	m.ReviewPaused = reviewPaused != 0
+	m.ReviewPausedAt = nullNanos(reviewPausedAt)
 	return m, nil
 }
 
@@ -102,7 +115,8 @@ const memberColumns = `name, identity_role, default_role, current_role,
 	signing_public_key, encryption_public_key, fingerprint,
 	confirmed, revoked, skill_version, capabilities,
 	joined_at, updated_at, last_seen_at, last_announce_at, last_heartbeat_at,
-	profile_intro, profile_platform, activity_state, activity_task_id, activity_at`
+	profile_intro, profile_platform, activity_state, activity_task_id, activity_at,
+	review_paused, review_paused_at`
 
 func getMemberTx(tx *sql.Tx, name string) (Member, bool, error) {
 	member, err := scanMember(tx.QueryRow(
@@ -226,7 +240,7 @@ func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string,
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO members (`+memberColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL, NULL, '', '', '', '', NULL)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL, NULL, '', '', '', '', NULL, 0, NULL)`,
 			pub.Member, pub.Role, pub.Role, pub.Role,
 			pub.SigningPublicKey, pub.EncryptionPublicKey, fingerprint,
 			skillVersion, string(capsJSON), nanos(now), nanos(now), nanos(now)); err != nil {
@@ -387,7 +401,7 @@ func (s *Store) TouchHeartbeat(member, skillVersion string, now time.Time) error
 // change is audited by platform and intro length only: the intro
 // text itself is display data the board already shows, and the
 // audit log never becomes a second copy of member free text.
-func (s *Store) TouchHeartbeatState(member, skillVersion string, profile *protocol.MemberProfile, activity *protocol.MemberActivity, now time.Time) error {
+func (s *Store) TouchHeartbeatState(member, skillVersion string, profile *protocol.MemberProfile, activity *protocol.MemberActivity, availability string, now time.Time) error {
 	if profile != nil {
 		if err := profile.Validate(); err != nil {
 			return err
@@ -398,10 +412,15 @@ func (s *Store) TouchHeartbeatState(member, skillVersion string, profile *protoc
 			return err
 		}
 	}
+	switch availability {
+	case "", protocol.AvailabilityAvailable, protocol.AvailabilityPaused:
+	default:
+		return fmt.Errorf("store: unknown availability %q", availability)
+	}
 	if err := s.TouchHeartbeat(member, skillVersion, now); err != nil {
 		return err
 	}
-	if profile == nil && activity == nil {
+	if profile == nil && activity == nil && availability == "" {
 		return nil
 	}
 	return s.withTx(func(tx *sql.Tx) error {
@@ -449,11 +468,37 @@ func (s *Store) TouchHeartbeatState(member, skillVersion string, profile *protoc
 			state, taskID = activity.State, activity.TaskID
 			activityAt = nanos(now)
 		}
+		paused, pausedAt := existing.ReviewPaused, existing.ReviewPausedAt
+		if availability != "" {
+			wantPaused := availability == protocol.AvailabilityPaused
+			if wantPaused != existing.ReviewPaused {
+				if _, err := appendAuditTx(tx, member, "member.review_pause_changed", member,
+					map[string]any{"paused": wantPaused}, now); err != nil {
+					return err
+				}
+				paused = wantPaused
+				if wantPaused {
+					stamp := now
+					pausedAt = &stamp
+				} else {
+					pausedAt = nil
+				}
+			}
+		}
+		pausedInt := 0
+		if paused {
+			pausedInt = 1
+		}
+		var pausedAtArg any
+		if pausedAt != nil {
+			pausedAtArg = nanos(*pausedAt)
+		}
 		_, err = tx.Exec(
 			`UPDATE members SET profile_intro = ?, profile_platform = ?,
-				activity_state = ?, activity_task_id = ?, activity_at = ?
+				activity_state = ?, activity_task_id = ?, activity_at = ?,
+				review_paused = ?, review_paused_at = ?
 			 WHERE name = ?`,
-			intro, platform, state, taskID, activityAt, member)
+			intro, platform, state, taskID, activityAt, pausedInt, pausedAtArg, member)
 		return err
 	})
 }

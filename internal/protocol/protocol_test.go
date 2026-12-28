@@ -73,7 +73,7 @@ func TestEnvelopeRoundTripVersionAndSignature(t *testing.T) {
 func TestAllSpecMessageTypesAreValid(t *testing.T) {
 	want := []MessageType{
 		MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
-		MessageReviewRequest, MessageReviewVerdict, MessageMemoryAsk, MessageMemoryAnswer,
+		MessageReviewRequest, MessageReviewVerdict, MessageReviewClaim, MessageMemoryAsk, MessageMemoryAnswer,
 		MessageMemoryRefuse, MessageEscalate, MessageOwnerOverride, MessageMemberAnnounce,
 		MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
 		MessageChatOpen, MessageChatOpened, MessageChatUnavailable,

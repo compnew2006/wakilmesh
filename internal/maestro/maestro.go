@@ -325,6 +325,13 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		// addressed to another reviewer would break independence
 		// before that reviewer records their own, so it is not accepted
 		// here and never relayed.
+		// Review claims travel member -> maestro only (SMAT): a
+		// claim addressed elsewhere would seat nobody on record.
+		if env.Type == protocol.MessageReviewClaim && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "review_claim_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: review.claim from %q to %q; claims go to the maestro only",
+				task.ErrInvalidPayload, env.From, env.To)
+		}
 		if env.Type == protocol.MessageReviewVerdict && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
 			_ = s.store.RejectUndecodable(env.From, "review_verdict_not_to_maestro", now)
 			return SubmitResult{}, fmt.Errorf("%w: review.verdict from %q to %q; verdicts go to the maestro only",
@@ -453,6 +460,9 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			if env.Type == protocol.MessageTeamBoardRequest {
 				s.handleTeamBoardRequest(ctx, env)
 			}
+			if env.Type == protocol.MessageReviewClaim {
+				s.ClaimReviewSeat(ctx, env.From, env.TaskID)
+			}
 		} else if env.Type == protocol.MessageFileManifest {
 			s.renotifyAllocation(ctx, env)
 		} else if env.Type == protocol.MessageFileRequest {
@@ -572,7 +582,7 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 		return SubmitResult{Duplicate: true}, nil
 	}
 	canonical := s.canonical(env.From)
-	if err := s.store.TouchHeartbeatState(canonical, payload.SkillVersion, payload.Profile, payload.Activity, now); err != nil {
+	if err := s.store.TouchHeartbeatState(canonical, payload.SkillVersion, payload.Profile, payload.Activity, payload.Availability, now); err != nil {
 		return SubmitResult{}, err
 	}
 	if _, err := s.store.AckQueue(canonical, payload.AckedIDs, now); err != nil {
@@ -581,6 +591,11 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 	_, _ = s.store.ClearAlerts("member_absent", canonical, now)
 	if _, err := s.DispatchAvailable(ctx); err != nil {
 		s.cfg.Logger.Warn("dispatch on heartbeat", "member", canonical, "error", err)
+	}
+	if payload.Availability == protocol.AvailabilityAvailable {
+		// SMAT resume: seats that stood still behind this
+		// member's declared pause fill now, without polling.
+		s.DispatchAwaitingReviews(ctx)
 	}
 	if _, err := s.SendEvidenceDeletionOrders(ctx); err != nil {
 		s.cfg.Logger.Warn("deletion orders on heartbeat", "member", canonical, "error", err)
@@ -686,6 +701,22 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			}
 		}
 		opts.TaskEvent = &event
+	case protocol.MessageReviewClaim:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "review_undecryptable", now)
+			return opts, fmt.Errorf("%w: review payload from %q does not open", task.ErrInvalidPayload, env.From)
+		}
+		claim, err := task.ParseReviewClaim(payload)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_review_payload", now)
+			return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+		}
+		if claim.TaskID != env.TaskID {
+			_ = s.store.RejectUndecodable(env.From, "review_claim_task_mismatch", now)
+			return opts, fmt.Errorf("%w: review.claim envelope task %q != payload task %q",
+				task.ErrInvalidPayload, env.TaskID, claim.TaskID)
+		}
 	case protocol.MessageReviewVerdict:
 		payload, err := env.OpenPayload(s.identity)
 		if err != nil {

@@ -30,7 +30,7 @@ func TestTouchHeartbeatStateProfileAndActivity(t *testing.T) {
 
 	profile := &protocol.MemberProfile{Intro: "ERP ومراجعة", Platform: "muse"}
 	working := &protocol.MemberActivity{State: protocol.ActivityWorking, TaskID: "task-1"}
-	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, profile, working, t0.Add(time.Minute)); err != nil {
+	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, profile, working, "", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	member, _, err := st.GetMember("worker-a")
@@ -47,10 +47,10 @@ func TestTouchHeartbeatStateProfileAndActivity(t *testing.T) {
 
 	// Same state restated: no second transition event. Nil
 	// profile/activity: card and state kept.
-	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, nil, working, t0.Add(2*time.Minute)); err != nil {
+	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, nil, working, "", t0.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, nil, nil, t0.Add(3*time.Minute)); err != nil {
+	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, nil, nil, "", t0.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	member, _, _ = st.GetMember("worker-a")
@@ -61,7 +61,7 @@ func TestTouchHeartbeatStateProfileAndActivity(t *testing.T) {
 	// Transition to idle, then clear the card.
 	idle := &protocol.MemberActivity{State: protocol.ActivityIdle}
 	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion,
-		&protocol.MemberProfile{}, idle, t0.Add(4*time.Minute)); err != nil {
+		&protocol.MemberProfile{}, idle, "", t0.Add(4*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	member, _, _ = st.GetMember("worker-a")
@@ -98,7 +98,7 @@ func TestTouchHeartbeatStateProfileAndActivity(t *testing.T) {
 
 	// Oversize intro is refused at the store gate too.
 	bad := &protocol.MemberProfile{Intro: strings.Repeat("x", protocol.MaxProfileIntroRunes+1)}
-	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, bad, nil, t0.Add(5*time.Minute)); err == nil {
+	if err := st.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, bad, nil, "", t0.Add(5*time.Minute)); err == nil {
 		t.Fatal("oversize intro accepted by store")
 	}
 }
@@ -136,8 +136,8 @@ func TestSchemaV15MigratesToCurrentProfileColumns(t *testing.T) {
 		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "18" {
-		t.Fatalf("schema_version=%q, want 18", version)
+	if version != "19" {
+		t.Fatalf("schema_version=%q, want 19", version)
 	}
 	members, err := reopened.ListMembers()
 	if err != nil {
@@ -156,7 +156,7 @@ func TestSchemaV15MigratesToCurrentProfileColumns(t *testing.T) {
 	t0 := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
 	profile := &protocol.MemberProfile{Intro: "بعد الترحيل", Platform: "muse"}
 	working := &protocol.MemberActivity{State: protocol.ActivityWorking, TaskID: "task-1"}
-	if err := reopened.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, profile, working, t0); err != nil {
+	if err := reopened.TouchHeartbeatState("worker-a", protocol.CurrentSkillVersion, profile, working, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	member, _, err := reopened.GetMember("worker-a")

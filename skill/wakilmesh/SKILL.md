@@ -499,7 +499,7 @@ bounds and the bar for "done" are never negotiated after the fact:
   --decision accept|reject --reason <recorded reason>`): the one
   recorded exception for a pending result that structurally cannot
   be reviewed — fewer structurally eligible reviewers (current role
-  `reviewer`, unrevoked, never the executor or a past assignee, and
+  `reviewer`, unrevoked, never the executor or a past assignee who delivered a result, and
   for sensitive work fingerprint-confirmed at or above the sensitive
   skill floor; temporary occupation by another task does not count
   against eligibility) than the quorum requires, no decidable
@@ -520,13 +520,31 @@ bounds and the bar for "done" are never negotiated after the fact:
   never code review, never guessed from a title) may be reviewed by a
   present (seen within 15 minutes), unoccupied worker once its result has
   waited 2 hours in `awaiting_review`. Qualified reviewers stay eligible
-  immediately and are always selected first; the executor and past
-  assignees never review their own work; one fallback seat at a time.
+  immediately and are always selected first; the executor and a past
+  assignee who delivered a result never review that work; one fallback seat at a time.
   Unmarked, large, and sensitive tasks keep the reviewer-only rule however
   long they wait, and raising sensitivity ends fallback eligibility at
   once. A fallback closure is recorded and alerted as "closed without a
   qualified reviewer (ordinary fallback)" — never present it as a
   qualified review.
+- SMAT review self-claim and self-declared pause (owner decision
+  2026-12-28, ADR-0021; rides the next release, skill version
+  unchanged until then): you may claim an open review seat
+  yourself (`client review-claim --task <id>`); the maestro seats
+  you only if you are eligible under the unchanged rules and a
+  quorum seat is missing, then sends the sealed `review.request`
+  — a claim never widens eligibility, and refusals come back as a
+  notice naming the reason. You declare your own review
+  pause/resume (`client config --availability paused|available`,
+  carried on your heartbeat): while paused you take no new seat
+  and the maestro does not escalate on seats standing still
+  behind your pause; a seat you already hold stays yours and its
+  verdict counts; declaring `available` again re-offers waiting
+  results so seats fill. Silence declares nothing — only your
+  own declaration pauses or resumes you. No-self-review bars the
+  executor and any past assignee who actually delivered a result
+  for the task; a past assignee who delivered nothing (declined,
+  timed out, reassigned away) may review another member's result.
 - The first result accepted by review wins finally; no direct acceptance
   without a full-quorum round, except the owner exception close above. The accepted output reaches the owner in
   the maestro's summary (a `task_accepted` alert: the winning result, the

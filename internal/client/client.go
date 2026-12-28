@@ -169,11 +169,15 @@ type config struct {
 	// distinguishes "never declared" (heartbeat omits the
 	// profile, maestro keeps its copy) from "cleared" (empty
 	// profile sent, maestro clears its copy).
-	profileSet        bool
-	profileIntro      string
-	profilePlatform   string
-	activityState     string
-	activityTaskID    string
+	profileSet      bool
+	profileIntro    string
+	profilePlatform string
+	activityState   string
+	activityTaskID  string
+	// availability is the self-declared review pause/resume
+	// (SMAT, owner order 2026-12-28) carried on every heartbeat
+	// once set; empty stops declaring (maestro keeps its copy).
+	availability      string
 	quietStart        string
 	quietEnd          string
 	timezone          string
@@ -602,6 +606,11 @@ func (cfg config) validate(member string, role protocol.Role) error {
 			return fmt.Errorf("client: activity: %w", err)
 		}
 	}
+	switch cfg.availability {
+	case "", protocol.AvailabilityAvailable, protocol.AvailabilityPaused:
+	default:
+		return fmt.Errorf("client: availability %q must be available|paused", cfg.availability)
+	}
 	probe, err := protocol.GenerateIdentity(member, role)
 	if err != nil {
 		return err
@@ -634,6 +643,7 @@ func (cfg config) saveTx(tx *sql.Tx) error {
 		"profile_platform":      cfg.profilePlatform,
 		"activity_state":        cfg.activityState,
 		"activity_task_id":      cfg.activityTaskID,
+		"availability":          cfg.availability,
 	}
 	for key, value := range values {
 		if err := setMetaTx(tx, key, value); err != nil {
@@ -674,6 +684,7 @@ func (c *Client) loadConfig() (config, error) {
 	cfg.profilePlatform = get("profile_platform")
 	cfg.activityState = get("activity_state")
 	cfg.activityTaskID = get("activity_task_id")
+	cfg.availability = get("availability")
 	cfg.applyDefaults()
 	return cfg, nil
 }
@@ -691,11 +702,15 @@ type ConfigUpdate struct {
 	// on heartbeats; an empty ActivityState stops declaring one.
 	ActivityState  *string
 	ActivityTaskID *string
-	QuietStart     *string
-	QuietEnd       *string
-	Timezone       *string
-	MaxPending     *int
-	MaxConcurrent  *int
+	// Availability sets the self-declared review pause/resume
+	// carried on heartbeats: available|paused (empty stops
+	// declaring; the maestro keeps the last declared state).
+	Availability  *string
+	QuietStart    *string
+	QuietEnd      *string
+	Timezone      *string
+	MaxPending    *int
+	MaxConcurrent *int
 }
 
 // UpdateConfig validates and persists a config change.
@@ -728,6 +743,9 @@ func (c *Client) UpdateConfig(upd ConfigUpdate) error {
 	}
 	if upd.ActivityTaskID != nil {
 		cfg.activityTaskID = *upd.ActivityTaskID
+	}
+	if upd.Availability != nil {
+		cfg.availability = *upd.Availability
 	}
 	if upd.QuietStart != nil {
 		cfg.quietStart = *upd.QuietStart

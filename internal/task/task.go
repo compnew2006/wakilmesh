@@ -582,6 +582,28 @@ type ReviewVerdict struct {
 	CitedInsights []string    `json:"cited_insights,omitempty"`
 }
 
+// ReviewClaim is a member's self-claim for an open review seat
+// (SMAT, owner order 2026-12-28). It names only the task; the
+// envelope carries the claimer. Claiming grants nothing by
+// itself: the maestro seats the claimer only when eligible
+// (role, sensitivity, no self-review, not paused, unoccupied)
+// and a quorum seat is actually missing.
+type ReviewClaim struct {
+	TaskID string `json:"task_id"`
+}
+
+// ParseReviewClaim strictly decodes a review.claim payload.
+func ParseReviewClaim(payload []byte) (ReviewClaim, error) {
+	var claim ReviewClaim
+	if err := decodeStrict(payload, &claim); err != nil {
+		return ReviewClaim{}, err
+	}
+	if claim.TaskID == "" || len(claim.TaskID) > 128 {
+		return ReviewClaim{}, errors.New("task: review claim task_id required (max 128 bytes)")
+	}
+	return claim, nil
+}
+
 // ParseReviewRequest strictly decodes a review.request payload,
 // including the embedded result's own strict shape.
 func ParseReviewRequest(payload []byte) (ReviewRequest, error) {
@@ -712,6 +734,8 @@ func ValidatePayload(typ protocol.MessageType, payload []byte) error {
 		_, err = ParseReviewRequest(payload)
 	case protocol.MessageReviewVerdict:
 		_, err = ParseReviewVerdict(payload)
+	case protocol.MessageReviewClaim:
+		_, err = ParseReviewClaim(payload)
 	case protocol.MessageOwnerOverride:
 		_, err = ParseOwnerOverride(payload)
 	case protocol.MessageEffectPropose:
