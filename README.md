@@ -10,7 +10,7 @@ stops being the manual relay between chats.**
 [![CI](https://github.com/compnew2006/wakilmesh/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/compnew2006/wakilmesh/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/compnew2006/wakilmesh?style=flat-square&label=Release)](https://github.com/compnew2006/wakilmesh/releases)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.27.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
+[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.28.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
 [![Stars](https://img.shields.io/github/stars/compnew2006/wakilmesh?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/wakilmesh/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/compnew2006/wakilmesh?style=flat-square&logo=github)](https://github.com/compnew2006/wakilmesh/commits/main)
 
