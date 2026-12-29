@@ -44,9 +44,10 @@ func TestAutoReassignCandidatesOneHourRule(t *testing.T) {
 	}
 }
 
-// A burst of stale tasks must not flood one alternate past the
-// offer window in a single sweep; the rest escalate (no alternate).
-func TestAutoReassignCandidatesRespectOfferWindow(t *testing.T) {
+// Owner order 2026-12-29: no maestro-side window; a burst of
+// stale tasks all get the least-loaded alternate and land in
+// that member's local queue at once.
+func TestAutoReassignCandidatesNoWindow(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
 	seedMember(t, st, "reviewer-b", protocol.RoleReviewer)
@@ -71,8 +72,8 @@ func TestAutoReassignCandidatesRespectOfferWindow(t *testing.T) {
 			withAlternate++
 		}
 	}
-	if withAlternate != OfferWindow {
-		t.Fatalf("withAlternate = %d, want offer window %d", withAlternate, OfferWindow)
+	if withAlternate != 5 {
+		t.Fatalf("withAlternate = %d, want all 5", withAlternate)
 	}
 }
 

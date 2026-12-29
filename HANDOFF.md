@@ -1,6 +1,18 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-28)
+## Current status (English summary, 2026-12-29)
+
+- **Notices never block work (owner order 2026-12-29 03:29 Cairo,
+  skill wakilmesh/1.28.0, ADR-0022):** diagnosis — maestro notices
+  are `escalate` envelopes and claim priority put notices before
+  work, one wake turn each (24 notices ahead of video tasks).
+  Now: maestro sends every request at once (offer-window parking
+  removed; accept deadlines still stagger), each member manages
+  its local queue — claim priority urgent owner override > work/
+  replies > notices, pending notices coalesce into a summary on
+  the next claim, local pending cap default 200.
+
+## Previous status (2026-12-28)
 
 - **MIT license + v1.26.2 release (owner decision 2026-12-28
   01:44 Cairo):** PR #83 added the standard MIT LICENSE

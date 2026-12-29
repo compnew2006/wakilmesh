@@ -23,6 +23,19 @@ type Inbound struct {
 	Reason     string
 	ReceivedAt time.Time
 	ClaimedAt  *time.Time
+	// Notices are pending informational envelopes coalesced into
+	// this claim (owner order 2026-12-29): they never block work
+	// and never each cost a wake turn; the agent reads them as a
+	// summary attached to the claimed message.
+	Notices []Notice
+}
+
+// Notice is one coalesced informational envelope.
+type Notice struct {
+	EnvelopeID string
+	Type       protocol.MessageType
+	TaskID     string
+	Payload    string
 }
 
 // Outbound is one queued/sent/failed outbound envelope.
@@ -51,13 +64,27 @@ func isWork(typ protocol.MessageType) bool {
 	return false
 }
 
-// claimPriority orders wake claims: owner override first, then
-// replies/maestro notes, then new work; FIFO inside each class.
+// isNotice reports whether a type is informational only: maestro
+// lifecycle notices (escalate), team board answers, announces and
+// heartbeats. Notices never block work (owner order 2026-12-29):
+// they claim last and coalesce into one summary.
+func isNotice(typ protocol.MessageType) bool {
+	switch typ {
+	case protocol.MessageEscalate, protocol.MessageTeamBoard,
+		protocol.MessageMemberAnnounce, protocol.MessageHeartbeat:
+		return true
+	}
+	return false
+}
+
+// claimPriority orders wake claims: urgent owner override first
+// (change of mind / cancel jumps the whole queue), then work and
+// unblocking replies, then notices last; FIFO inside each class.
 func claimPriority(typ protocol.MessageType) int {
 	switch {
 	case typ == protocol.MessageOwnerOverride:
 		return 0
-	case isWork(typ):
+	case isNotice(typ):
 		return 2
 	default:
 		return 1
@@ -153,6 +180,29 @@ func (c *Client) ClaimNext() (*Inbound, error) {
 		pick.State = StateClaimed
 		claimedAt := now
 		pick.ClaimedAt = &claimedAt
+		// Coalesce every other pending notice into this claim:
+		// one summary, marked done in the same transaction, so a
+		// backlog of notices costs zero extra wake turns and
+		// nothing is lost or delivered twice.
+		for i := range pending {
+			item := &pending[i]
+			if item.Seq == pick.Seq || !isNotice(item.Type) {
+				continue
+			}
+			if _, err := tx.Exec(`UPDATE inbound SET state = ?, done_at = ?
+				WHERE seq = ? AND state = ?`,
+				StateDone, now.UnixNano(), item.Seq, StatePending); err != nil {
+				return err
+			}
+			payload := string(item.Payload)
+			if len(payload) > 2000 {
+				payload = payload[:2000] + "…"
+			}
+			pick.Notices = append(pick.Notices, Notice{
+				EnvelopeID: item.EnvelopeID, Type: item.Type,
+				TaskID: item.TaskID, Payload: payload,
+			})
+		}
 		claimed = pick
 		return nil
 	})

@@ -469,26 +469,13 @@ func occupyingArgs() []any {
 		string(TaskStuck), string(TaskRunning), string(TaskRepair)}
 }
 
-// OfferWindow caps how many assigned-but-unaccepted tasks one
-// member may hold at once (backpressure, owner order 2026-12-26
-// after a 26-task burst to a present member produced 24
-// stuck/accept_timeout tasks). A member agent accepts work
-// sequentially, so offering a burst starts every accept clock at
-// once and the tail times out through no fault of the member —
-// and past the client's own pending cap the envelopes are refused
-// load_cap while the maestro still records them assigned. Excess
-// named work waits in the maestro queue restricted to that member
-// and is promoted by DispatchAvailable as offers are accepted,
-// declined, or resolved. Explicit maestro reassignment is a
-// recorded decision and is not windowed.
+// OfferWindow is retained only as the accept-deadline stagger
+// unit. Since owner order 2026-12-29 the maestro sends every
+// request at once and each member manages its own local queue
+// (priorities, order, parallelism); nothing is parked maestro-
+// side behind other requests. Accept deadlines still stagger by
+// queue position so a burst does not time out as a block.
 const OfferWindow = 3
-
-func assignedOfferCountTx(tx *sql.Tx, member string) (int, error) {
-	var n int
-	err := tx.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
-		member, string(TaskAssigned)).Scan(&n)
-	return n, err
-}
 
 func occupyingTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool, error) {
 	var id string
@@ -592,18 +579,6 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 	case task.ModeNamed:
 		if _, err := eligibleMemberTx(tx, params.Assignee, params.Sensitivity, true); err != nil {
 			return Task{}, &rejection{err}
-		}
-		offers, err := assignedOfferCountTx(tx, params.Assignee)
-		if err != nil {
-			return Task{}, err
-		}
-		if offers >= OfferWindow {
-			// Backpressure: park in the maestro queue restricted
-			// to the named member; no envelope, no accept clock
-			// until DispatchAvailable promotes it into the window.
-			created.State = TaskAvailable
-			created.Candidates = []string{params.Assignee}
-			break
 		}
 		created.State = TaskAssigned
 		created.Assignee = params.Assignee
@@ -1421,15 +1396,6 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 		if occupying > 0 {
 			continue
 		}
-		var offers int
-		if err := s.db.QueryRow(
-			`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
-			member.Name, string(TaskAssigned)).Scan(&offers); err != nil {
-			return nil, err
-		}
-		if offers >= OfferWindow {
-			continue // offer window full: promotion waits for an accept/decline
-		}
 		eligible = append(eligible, candidate{member.Name, *member.LastSeenAt})
 	}
 	sort.Slice(eligible, func(i, j int) bool {
@@ -1558,7 +1524,7 @@ func (s *Store) AutoReassignCandidates(now time.Time, after, seenWithin time.Dur
 			out = append(out, candidate)
 			continue
 		}
-		bestOffers := OfferWindow
+		bestOffers := int(^uint(0) >> 1) // least-loaded alternate wins; no window cap
 		for _, m := range members {
 			if m.Name == t.Assignee || m.Revoked || m.CurrentRole != role ||
 				m.CurrentRole == protocol.RoleMaestro {

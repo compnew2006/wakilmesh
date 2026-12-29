@@ -68,7 +68,7 @@ const (
 
 // Defaults for zero-valued InitOptions.
 const (
-	DefaultMaxPending        = 10
+	DefaultMaxPending        = 200 // local queue manages bursts (owner order 2026-12-29)
 	DefaultMaxConcurrent     = 1
 	DefaultPollInterval      = 5 * time.Second
 	DefaultHeartbeatInterval = time.Minute

@@ -792,18 +792,12 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 	if err != nil || res.Accepted != 1 {
 		t.Fatalf("reply at cap: %+v err=%v", res, err)
 	}
-	// After finishing work, new work is accepted again. Replies
-	// claim before new work (they unblock in-flight tasks).
+	// Notices never block work (owner order 2026-12-29): work
+	// claims first, the notice arrives coalesced in its claim.
 	claimed, _ := f.client.ClaimNext()
-	if claimed == nil || claimed.EnvelopeID != "m-3" {
-		t.Fatalf("reply claim: %+v", claimed)
-	}
-	if err := f.client.Done("m-3"); err != nil {
-		t.Fatal(err)
-	}
-	claimed, _ = f.client.ClaimNext()
-	if claimed == nil || claimed.EnvelopeID != "m-1" {
-		t.Fatalf("work claim: %+v", claimed)
+	if claimed == nil || claimed.EnvelopeID != "m-1" || len(claimed.Notices) != 1 ||
+		claimed.Notices[0].EnvelopeID != "m-3" {
+		t.Fatalf("work claim with coalesced notice: %+v", claimed)
 	}
 	if err := f.client.Done("m-1"); err != nil {
 		t.Fatal(err)
